@@ -20,8 +20,10 @@ jobs:
           test -f Payload/Player.app/Assets.car
           test -d Payload/Player.app/PlugIns/Share.appex
           zip -qry Player.ipa Payload
+          rm -r Payload/Player.app/PlugIns
+          zip -qry Player-noshare.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: Player, path: Player.ipa }
+        with: { name: Player, path: '*.ipa' }
   shot:
     if: contains(github.event.head_commit.message, '[shot]')
     runs-on: macos-15
