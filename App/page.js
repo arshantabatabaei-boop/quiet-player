@@ -173,21 +173,42 @@
     send({ signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), face: dig(b.find(x => x.topbarMenuButtonRenderer?.avatar)?.topbarMenuButtonRenderer.avatar, 'thumbnails')?.at(-1)?.url || '' });
   }, 300));
 
-  // The name and picture come from the same request YouTube's own account menu makes, using this page's own sign-in.
-  if (role === 'home') addEventListener('load', () => setTimeout(async () => {
+  // Name and picture, from the page's own sign-in. Two routes, because YouTube changes these often.
+  const pageData = html => {
+    const m = html.match(/ytInitialData\s*=\s*'((?:[^'\\]|\\.)*)'/);
+    if (m) return parse(m[1].replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\(['\\/])/g, '$1'));
+    const o = html.match(/ytInitialData\s*=\s*(\{.*?\});\s*<\/script>/s);
+    return o ? parse(o[1]) : null;
+  };
+  window.__account = async () => {
+    const tried = [], picture = o => (dig(o, 'thumbnails') || dig(o, 'sources'))?.at(-1)?.url || '';
+    const found = (name, handle, face) => { send({ accountCheck: tried.concat('found').join(', '), name, handle, face: face.startsWith('//') ? 'https:' + face : face }); return true; };
     try {
-      if (!window.ytcfg?.get?.('LOGGED_IN')) return;
       const sid = (document.cookie.match(/(?:^|; )(?:SAPISID|__Secure-3PAPISID)=([^;]+)/) || [])[1];
-      if (!sid) return send({ accountCheck: 'no session' });
-      const t = Math.floor(Date.now() / 1000), sum = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${t} ${sid} ${location.origin}`));
-      const hash = [...new Uint8Array(sum)].map(b => b.toString(16).padStart(2, '0')).join('');
-      const r = await fetch('/youtubei/v1/account/account_menu?prettyPrint=false', { method: 'POST', credentials: 'include',
-        headers: { 'Content-Type': 'application/json', Authorization: `SAPISIDHASH ${t}_${hash}`, 'X-Origin': location.origin, 'X-Goog-AuthUser': String(ytcfg.get('SESSION_INDEX') || 0) },
-        body: JSON.stringify({ context: ytcfg.get('INNERTUBE_CONTEXT') }) });
-      const h = dig(await r.json(), 'activeAccountHeaderRenderer');
-      send({ accountCheck: r.status + (h ? ' found' : ' no header'), name: text(h?.accountName), handle: text(h?.channelHandle), face: h?.accountPhoto?.thumbnails?.at(-1)?.url || '' });
-    } catch (e) { send({ accountCheck: 'failed: ' + e.name }); }
-  }, 800));
+      const c = ytcfg.get('INNERTUBE_CONTEXT')?.client;
+      if (sid && c) {
+        const t = Math.floor(Date.now() / 1000), sum = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${t} ${sid} ${location.origin}`));
+        const headers = { 'Content-Type': 'application/json', 'X-Origin': location.origin, 'X-Goog-AuthUser': String(ytcfg.get('SESSION_INDEX') || 0),
+          Authorization: `SAPISIDHASH ${t}_${[...new Uint8Array(sum)].map(b => b.toString(16).padStart(2, '0')).join('')}` };
+        if (ytcfg.get('DELEGATED_SESSION_ID')) headers['X-Goog-PageId'] = ytcfg.get('DELEGATED_SESSION_ID');
+        const r = await fetch('/youtubei/v1/account/account_menu?prettyPrint=false', { method: 'POST', credentials: 'include', headers,
+          body: JSON.stringify({ context: { client: { clientName: 'WEB', clientVersion: c.clientVersion, hl: c.hl, gl: c.gl } } }) });
+        const j = await r.json().catch(() => null), h = dig(j, 'activeAccountHeaderRenderer');
+        if (h && text(h.accountName)) return found(text(h.accountName), text(h.channelHandle), picture(h.accountPhoto));
+        tried.push(`menu ${r.status} ${j?.error?.status || ''}`);
+      } else tried.push('menu no session');
+    } catch (e) { tried.push('menu ' + e.name); }
+    try {
+      const r = await fetch('/feed/library', { credentials: 'include' }), head = pageData(await r.text())?.header;
+      const v = dig(head, 'pageHeaderViewModel'), name = text(dig(v?.title, 'text')) || text(dig(head, 'pageTitle')) || (typeof dig(head, 'pageTitle') === 'string' ? dig(head, 'pageTitle') : '');
+      const old = dig(head, 'activeAccountHeaderRenderer');
+      if (ytcfg.get('LOGGED_IN') && (name || old)) return found(name || text(old.accountName), (JSON.stringify(v?.metadata || '').match(/@[\w.\-]+/) || [''])[0], picture(v?.image || old));
+      const names = new Set(); JSON.stringify(head || {}, (k, x) => { if (/(Renderer|Model)$/.test(k)) names.add(k); return x; });
+      tried.push(`page ${r.status} ${[...names].slice(0, 8).join('/') || 'no header'}`);
+    } catch (e) { tried.push('page ' + e.name); }
+    send({ accountCheck: tried.join(', ') });
+  };
+  if (role === 'home') addEventListener('load', () => setTimeout(() => { if (window.ytcfg?.get?.('LOGGED_IN')) window.__account(); }, 800));
 
   // In-page navigation does not pass through the app, so Shorts taps are stopped here too.
   document.addEventListener('click', e => {

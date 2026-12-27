@@ -179,7 +179,7 @@ final class Engine: ObservableObject {
             if let s = m["signedIn"] as? Bool { self?.signedIn = s }
             if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
             if let n = m["name"] as? String, !n.isEmpty { self?.name = n; self?.handle = m["handle"] as? String ?? "" }
-            if let c = m["accountCheck"] as? String { self?.report["account"] = c }
+            if let c = m["accountCheck"] as? String { self?.report["account"] = c; self?.saveReport() }
             self?.note("home", m, self?.home)
         }
         search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
@@ -210,6 +210,9 @@ final class Engine: ObservableObject {
     private func note(_ name: String, _ m: [String: Any], _ feed: Feed?) {
         guard let kinds = m["kinds"] else { return }
         report[name] = ["shown": feed?.videos.count ?? 0, "drawn": m["drawn"] ?? 0, "kinds": kinds, "signedIn": signedIn ?? false]
+        saveReport()
+    }
+    private func saveReport() {
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: .prettyPrinted) else { return }
         try? data.write(to: URL.documentsDirectory.appending(path: "report.json"))
     }
