@@ -37,6 +37,8 @@ jobs:
           xcrun simctl install $ID build/Build/Products/Debug-iphonesimulator/Player.app
           xcrun simctl launch $ID local.player.app; sleep 15; xcrun simctl io $ID screenshot home.png
           xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -tab 2; sleep 8; xcrun simctl io $ID screenshot you.png
+          xcrun simctl terminate $ID local.player.app; sleep 2; xcrun simctl io $ID screenshot icon.png
           xcrun simctl launch $ID local.player.app -search lofi; sleep 15; xcrun simctl io $ID screenshot search.png
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -search lofi -video aqz-KE-bpKQ; sleep 20; xcrun simctl io $ID screenshot player.png

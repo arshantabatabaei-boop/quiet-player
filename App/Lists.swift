@@ -78,6 +78,7 @@ struct VideoList: View {
     let videos: [Video]
     let play: (Video) -> Void
     var more: () -> Void = {}
+    var feed: Feed?
     var body: some View {
         LazyVStack(spacing: 24) {
             ForEach(videos) { v in
@@ -85,6 +86,7 @@ struct VideoList: View {
                     .onTapGesture { play(v) }
                     .onAppear { if v.id == videos.suffix(4).first?.id { more() } }
             }
+            if let feed, !videos.isEmpty { MoreRow(feed: feed) } // lazy, so it only runs when you reach the end
         }
         .padding(.horizontal, 14)
     }
@@ -111,25 +113,91 @@ struct HomeScreen: View {
     @ObservedObject var engine: Engine
     @ObservedObject var feed: Feed
     let account: () -> Void
+    let signIn: () -> Void
     var body: some View {
         ScrollView {
             HStack {
                 Text("Home").font(.largeTitle.bold())
                 Spacer()
-                Button(action: account) { Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44) }
-                    .accessibilityLabel("YouTube account")
+                Button(action: account) { Face(url: engine.face, size: 32).frame(width: 44, height: 44) }.accessibilityLabel("You")
             }
             .padding(.horizontal, 14)
-            VideoList(videos: feed.videos, play: engine.play, more: feed.more)
+            VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed)
             if feed.videos.isEmpty {
                 if let p = feed.problem { Notice(title: "Couldn’t load your feed", detail: p, button: "Try again") { feed.load("/") } }
-                else if engine.signedIn == false { Notice(title: "Sign in to see your feed", detail: "Your YouTube recommendations show up here.", button: "Sign in", action: account) }
+                else if engine.signedIn == false { Notice(title: "Sign in to see your feed", detail: "Your YouTube recommendations show up here.", button: "Sign in", action: signIn) }
                 else if feed.loading { ProgressView().padding(.top, 120) }
                 else { Notice(title: "Nothing here yet", detail: "YouTube didn’t send any videos.", button: "Try again") { feed.load("/") } }
             }
         }
         .scrollIndicators(.hidden)
         .refreshable { feed.load("/"); try? await Task.sleep(for: .seconds(1)) }
+    }
+}
+
+struct Face: View {
+    let url: String, size: CGFloat
+    var body: some View {
+        if url.isEmpty { Image(systemName: "person.crop.circle").resizable().frame(width: size, height: size).foregroundStyle(.secondary) }
+        else { Picture(urls: [url]).frame(width: size, height: size).clipShape(Circle()) }
+    }
+}
+
+/// Sits under a list and asks for more whenever it is on screen.
+struct MoreRow: View {
+    @ObservedObject var feed: Feed
+    var body: some View {
+ProgressView().opacity(feed.asking ? 1 : 0).frame(maxWidth: .infinity).frame(height: 60)
+            .task(id: feed.videos.count) {
+                for _ in 0..<10 where !Task.isCancelled { feed.more(); try? await Task.sleep(for: .seconds(1.5)) }
+            }
+    }
+}
+
+struct YouScreen: View {
+    @ObservedObject var engine: Engine
+    @ObservedObject var feed: Feed
+    let signIn: () -> Void
+    @State private var leaving = false
+    var body: some View {
+        ScrollView {
+            HStack(spacing: 12) {
+                Face(url: engine.face, size: 44)
+                Text("You").font(.largeTitle.bold())
+                Spacer()
+                if engine.signedIn == true { Button("Sign out") { leaving = true }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44) }
+            }
+            .padding(.horizontal, 14)
+            if engine.signedIn == true {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(Shelf.allCases) { s in
+                            Button { engine.show(s) } label: {
+                                Text(s.rawValue).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
+                                    .foregroundStyle(engine.shelf == s ? .black : .white)
+                                    .background(engine.shelf == s ? .white : Look.raised, in: Capsule())
+                            }
+                            .accessibilityAddTraits(engine.shelf == s ? .isSelected : [])
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .scrollIndicators(.hidden).padding(.bottom, 10)
+                VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed)
+                if feed.videos.isEmpty {
+                    if let p = feed.problem { Notice(title: "Couldn’t load this", detail: p) }
+                    else if feed.loading { ProgressView().padding(.top, 100) }
+                    else { Notice(title: "Nothing here", detail: "YouTube has no videos in this list.") }
+                }
+            } else {
+                Notice(title: "Sign in to YouTube", detail: "Your subscriptions, history and saved videos show up here.", button: "Sign in", action: signIn)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .task(id: engine.signedIn) { if engine.signedIn == true, engine.shelf == nil { engine.show(.subscriptions) } }
+        .confirmationDialog("Sign out of YouTube in this app?", isPresented: $leaving, titleVisibility: .visible) {
+            Button("Sign out", role: .destructive) { engine.signOut() }
+        }
     }
 }
 
@@ -152,7 +220,7 @@ struct SearchScreen: View {
             .background(Look.raised, in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 14).padding(.vertical, 8)
             ScrollView {
-                VideoList(videos: feed.videos, play: { typing = false; engine.play($0) }, more: feed.more).padding(.top, 8)
+                VideoList(videos: feed.videos, play: { typing = false; engine.play($0) }, more: feed.more, feed: feed).padding(.top, 8)
                 if feed.videos.isEmpty {
                     if let p = feed.problem { Notice(title: "Search didn’t work", detail: p) }
                     else if feed.loading { ProgressView().padding(.top, 120) }

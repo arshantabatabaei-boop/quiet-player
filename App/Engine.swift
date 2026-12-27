@@ -70,6 +70,9 @@ final class Feed: ObservableObject {
     let page: Page
     private var known = Set<String>()
     private var attempt = 0
+    private var expects = ""
+    private var ask: Task<Void, Never>?
+    @Published private(set) var asking = false
 
     init(role: String) {
         page = Page(role: role)
@@ -78,24 +81,52 @@ final class Feed: ObservableObject {
 
     func load(_ path: String, _ query: [String: String] = [:]) {
         videos = []; known = []; problem = nil; loading = true
+        expects = query["list"].map { "list=" + $0 } ?? path
         attempt += 1
         let mine = attempt
         page.open(path, query)
+        ask?.cancel(); asking = false
         Task {
-            try? await Task.sleep(for: .seconds(15))
-            if mine == attempt, videos.isEmpty { loading = false }
+            try? await Task.sleep(for: .seconds(4))
+            if mine == attempt, videos.count < 12 { more() }
+            try? await Task.sleep(for: .seconds(12))
+            if mine == attempt { loading = false }
         }
     }
-    func add(_ raw: Any?) {
+    func add(_ raw: Any?, page from: Any?) {
+        // Ignore a late answer from the list that was open before.
+        guard let from = from as? String, expects == "/" ? from.hasPrefix("/?") || from == "/" : from.contains(expects) else { return }
         let new = (raw as? [[String: Any]] ?? []).compactMap(Video.init).filter { known.insert($0.id).inserted }
         if !new.isEmpty { videos += new; loading = false; problem = nil }
     }
-    func more() { page.run("window.__more && window.__more()") }
+    /// Keeps asking until YouTube answers with new videos, up to eight times.
+    func more() {
+        guard !asking else { return }
+        let before = videos.count
+        asking = true
+        ask = Task {
+            for _ in 0..<8 where !Task.isCancelled && videos.count < before + 6 {
+                page.run("window.__more && window.__more()")
+                try? await Task.sleep(for: .seconds(1.2))
+            }
+            if !Task.isCancelled { asking = false }
+        }
+    }
+}
+
+enum Shelf: String, CaseIterable, Identifiable {
+    case subscriptions = "Subscriptions", history = "History", liked = "Liked", later = "Watch later"
+    var id: String { rawValue }
+    var path: String { switch self { case .subscriptions: "/feed/subscriptions"; case .history: "/feed/history"; default: "/playlist" } }
+    var query: [String: String] { switch self { case .liked: ["list": "LL"]; case .later: ["list": "WL"]; default: [:] } }
 }
 
 @MainActor
 final class Engine: ObservableObject {
-    let home = Feed(role: "home"), search = Feed(role: "search")
+    let home = Feed(role: "home"), search = Feed(role: "search"), library = Feed(role: "library")
+    @Published var face = ""
+    @Published var shelf: Shelf?
+    private var report: [String: Any] = [:]
     let player = Page(role: "player")
     @Published var signedIn: Bool?
     @Published var current: Video?
@@ -109,16 +140,40 @@ final class Engine: ObservableObject {
 
     init() {
         home.page.onMessage = { [weak self] m in
-            self?.home.add(m["videos"])
+            self?.home.add(m["videos"], page: m["page"])
             if let s = m["signedIn"] as? Bool { self?.signedIn = s }
+            if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
+            self?.note("home", m, self?.home)
         }
-        search.page.onMessage = { [weak self] in self?.search.add($0["videos"]) }
+        search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
+        library.page.onMessage = { [weak self] in
+            self?.library.add($0["videos"], page: $0["page"])
+            self?.note("library", $0, self?.library)
+        }
         player.onMessage = { [weak self] in self?.heard($0) }
         player.onFailure = { [weak self] in self?.blocked = $0 }
         home.load("/")
         let args = UserDefaults.standard // only set when launched for screenshots
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
+    }
+
+    func show(_ s: Shelf) { shelf = s; library.load(s.path, s.query) }
+
+    func signOut() {
+        close(); shelf = nil; face = ""
+        let store = WKWebsiteDataStore.default()
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
+            Task { @MainActor in self?.signedIn = false; self?.home.load("/") }
+        }
+    }
+
+    /// Counts only, no titles, kept on the phone so a loading problem can be looked up over the cable or Wi-Fi.
+    private func note(_ name: String, _ m: [String: Any], _ feed: Feed?) {
+        guard let kinds = m["kinds"] else { return }
+        report[name] = ["shown": feed?.videos.count ?? 0, "drawn": m["drawn"] ?? 0, "kinds": kinds, "signedIn": signedIn ?? false]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: .prettyPrinted) else { return }
+        try? data.write(to: URL.documentsDirectory.appending(path: "report.json"))
     }
 
     func find(_ q: String) { search.load("/results", ["search_query": q]) }

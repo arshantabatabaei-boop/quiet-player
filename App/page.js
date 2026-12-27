@@ -53,18 +53,33 @@
     return { id: l.contentId, title: text(m?.title), channel: rows[0]?.[0] || '', info: rows.slice(1).flat().join(' · '),
       length: text(dig(l.contentImage, 'thumbnailBadgeViewModel')?.text), avatar: dig(m?.image, 'url') || '', watched: dig(l.contentImage, 'startPercent') || 0 };
   };
+  const kinds = {}; // names of the list pieces YouTube sent, never their contents: shows what the app fails to recognise
   const collect = root => {
     if (role === 'account' || !root || typeof root !== 'object') return;
     const found = [], stack = [root];
     while (stack.length) {
       const o = stack.pop();
       if (!o || typeof o !== 'object') continue;
-      const v = o.videoWithContextRenderer || o.compactVideoRenderer || o.videoRenderer, l = o.lockupViewModel;
+      for (const k in o) if (/(Renderer|Model)$/.test(k)) kinds[k] = (kinds[k] || 0) + 1;
+      const v = o.videoWithContextRenderer || o.compactVideoRenderer || o.videoRenderer || o.playlistVideoRenderer || o.gridVideoRenderer, l = o.lockupViewModel;
       if (v?.videoId && !dig(v.navigationEndpoint, 'reelWatchEndpoint')) found.push(fromVideo(v));
       else if (l?.contentId && /VIDEO$/.test(l.contentType || '')) found.push(fromLockup(l));
       else for (const x of Object.values(o).reverse()) stack.push(x);
     }
     const videos = found.filter(v => v.title);
+    if (videos.length) send({ videos, page: location.pathname + location.search });
+  };
+  // Second source: whatever video cards the page has drawn, in case the data uses a shape not known above.
+  const collectDrawn = () => {
+    const videos = [];
+    for (const a of document.querySelectorAll('a[href*="/watch?v="]')) {
+      const card = a.closest('ytm-rich-item-renderer,ytm-video-with-context-renderer,ytm-compact-video-renderer,ytm-playlist-video-renderer,yt-lockup-view-model,ytm-media-item');
+      const title = card?.querySelector('h3,h4,.media-item-headline')?.textContent.trim();
+      if (!title || card.closest('ytm-ad-slot-renderer') || card.querySelector('ytm-ad-slot-renderer,a[href*="/shorts/"]')) continue;
+      const parts = [...card.querySelectorAll('.ytm-badge-and-byline-item-byline,.yt-content-metadata-view-model__metadata-text')].map(e => e.textContent.trim()).filter(Boolean);
+      videos.push({ id: new URL(a.href).searchParams.get('v'), title, channel: parts[0] || '', info: parts.slice(1).join(' · '),
+        length: card.querySelector('ytm-thumbnail-overlay-time-status-renderer,.badge-shape-wiz__text,.yt-badge-shape__text')?.textContent.trim() || '', avatar: '', watched: 0 });
+    }
     if (videos.length) send({ videos, page: location.pathname + location.search });
   };
   const inspectPlayer = r => {
@@ -92,8 +107,14 @@
 
   const video = () => document.querySelector('video');
   window.__resume = () => { for (const ms of [0, 250, 1000]) setTimeout(() => { const v = video(); if (v && v.paused) v.play().catch(() => {}); }, ms); };
-  window.__more = () => window.scrollTo(0, document.documentElement.scrollHeight);
-  if (role === 'home' || role === 'search') {
+  // Step back up first: YouTube only loads more when its loading row comes into view again.
+  window.__more = () => {
+    const end = document.documentElement.scrollHeight;
+    window.scrollTo(0, Math.max(0, end - 2500));
+    setTimeout(() => { window.scrollTo(0, document.documentElement.scrollHeight); }, 120);
+    if (role !== 'player') setTimeout(() => { collectDrawn(); send({ kinds, drawn: document.querySelectorAll('a[href*="/watch?v="]').length }); }, 700);
+  };
+  if (role !== 'player' && role !== 'account') {
     document.addEventListener('play', e => e.target.pause(), true); // no preview clips behind the native lists
   }
   if (role === 'player') {
@@ -109,7 +130,10 @@
     let tries = 0;
     const start = setInterval(() => { const v = video(); if (++tries > 40 || (v && v.currentTime > 0)) return clearInterval(start); v?.play().catch(() => {}); }, 300);
   }
-  addEventListener('load', () => setTimeout(() => send({ signedIn: !!window.ytcfg?.get?.('LOGGED_IN') }), 300));
+  addEventListener('load', () => setTimeout(() => {
+    const b = window.ytInitialData?.topbar?.mobileTopbarRenderer?.topbarButtons || [];
+    send({ signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), face: dig(b.find(x => x.topbarMenuButtonRenderer?.avatar)?.topbarMenuButtonRenderer.avatar, 'thumbnails')?.at(-1)?.url || '' });
+  }, 300));
 
   // In-page navigation does not pass through the app, so Shorts taps are stopped here too.
   document.addEventListener('click', e => {

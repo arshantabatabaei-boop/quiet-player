@@ -2,7 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @ObservedObject var engine: Engine
-    @State private var tab = UserDefaults.standard.string(forKey: "search") == nil ? 0 : 1
+    @State private var tab = UserDefaults.standard.string(forKey: "search") == nil ? UserDefaults.standard.integer(forKey: "tab") : 1
     @State private var account = false
 
     var body: some View {
@@ -13,16 +13,19 @@ struct RootView: View {
             ZStack(alignment: .topLeading) {
                 WebView(view: engine.home.page.web).accessibilityHidden(true)
                 WebView(view: engine.search.page.web).accessibilityHidden(true)
+                WebView(view: engine.library.page.web).accessibilityHidden(true)
                 Look.back
                 ZStack {
-                    HomeScreen(engine: engine, feed: engine.home) { account = true }.opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
+                    HomeScreen(engine: engine, feed: engine.home, account: { tab = 2 }, signIn: { account = true }).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
                     SearchScreen(engine: engine, feed: engine.search).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
+                    if tab == 2 { YouScreen(engine: engine, feed: engine.library) { account = true } }
                 }
                 .padding(.top, i.top)
                 .padding(.bottom, bar + (engine.current == nil ? 0 : PlayerView.miniHeight))
                 HStack {
                     item(0, "house.fill", "Home")
                     item(1, "magnifyingglass", "Search")
+                    item(2, "person.crop.circle", "You")
                 }
                 .frame(height: 50).padding(.bottom, i.bottom).background(Look.back)
                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -50,10 +53,16 @@ struct AccountSheet: View {
     var body: some View {
         NavigationStack {
             WebView(view: page.web).ignoresSafeArea(edges: .bottom)
-                .navigationTitle("YouTube account").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+                .navigationTitle("Sign in").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
         }
-        .onAppear { if page.web.url == nil { page.open("/") } }
+        .onAppear {
+            guard page.web.url == nil else { return }
+            page.onMessage = { if $0["signedIn"] as? Bool == true { dismiss() } } // closes by itself once signed in
+            var u = URLComponents(string: "https://accounts.google.com/ServiceLogin")!
+            u.queryItems = [URLQueryItem(name: "service", value: "youtube"), URLQueryItem(name: "continue", value: "https://m.youtube.com/signin?action_handle_signin=true&app=m&next=%2F")]
+            page.web.load(URLRequest(url: u.url!))
+        }
     }
 }
 
