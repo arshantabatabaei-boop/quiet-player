@@ -297,6 +297,7 @@ final class Engine: ObservableObject {
         let args = UserDefaults.standard // only set when launched for screenshots
         if args.bool(forKey: "halfway") { unfinished.sample() }
         if args.bool(forKey: "stats") { stats.sample() }
+        if let c = args.string(forKey: "channel") { channelShown = ChannelRef(id: c, name: "") }
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
         if args.bool(forKey: "frame") { // layout check: a solid block stands in for the picture

@@ -126,6 +126,7 @@ struct PlayerView: View {
         .persistentSystemOverlays(wide && engine.current != nil && !engine.mini ? .hidden : .automatic)
         .onChange(of: wide, initial: true) { _, now in engine.wide = now; engine.applyFit() }
         .onChange(of: engine.current?.id) { _, _ in show(true) }
+        .onChange(of: engine.watch.comments) { _, t in if !t.isEmpty, UserDefaults.standard.bool(forKey: "comments") { comments = true } } // only for screenshots
         .sheet(isPresented: $settings) { SettingsSheet(engine: engine) }
         .sheet(isPresented: $comments) { CommentsSheet(tube: engine.tube, token: engine.watch.comments) }
         .sheet(isPresented: $chapters) { ChaptersSheet(chapters: engine.watch.chapters, go: { engine.seek($0); chapters = false }, clock: engine.clock) }

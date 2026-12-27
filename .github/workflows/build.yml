@@ -42,6 +42,10 @@ jobs:
           xcrun simctl spawn $ID launchctl list | grep local.player.app || echo 'APP NOT RUNNING after stats'
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -settings YES; sleep 10; xcrun simctl io $ID screenshot settings.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -channel UCHnyfMqiRRG1u-2MsSQLbXA; sleep 30; xcrun simctl io $ID screenshot channel.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -video zjkBMFhNj_g -comments YES; sleep 30; xcrun simctl io $ID screenshot comments.png
           xcrun simctl terminate $ID local.player.app; sleep 2; xcrun simctl io $ID screenshot icon.png
           xcrun simctl launch $ID local.player.app -search lofi; sleep 15; xcrun simctl io $ID screenshot search.png
           xcrun simctl terminate $ID local.player.app
