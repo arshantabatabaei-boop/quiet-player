@@ -75,8 +75,11 @@ final class Comments: ObservableObject {
     @Published var items: [Comment] = []
     @Published var replies: [String: [Comment]] = [:]
     @Published var replyNext: [String: String] = [:]
-    @Published var count = "", sorts: [Choice] = [], create = ""
-    @Published var loading = false, problem: String?
+    @Published var count = ""
+    @Published var sorts: [Choice] = []
+    @Published var create = ""
+    @Published var loading = false
+    @Published var problem: String?
     private var next = ""
     let tube: Tube
     init(_ tube: Tube) { self.tube = tube }
@@ -356,7 +359,8 @@ struct SaveSheet: View {
     let video: Video
     @State private var lists: [PlaylistRef] = []
     @State private var saved = Set<String>()
-    @State private var name = "", problem: String?
+    @State private var name = ""
+    @State private var problem: String?
     @State private var loading = true
     var body: some View {
         List {
