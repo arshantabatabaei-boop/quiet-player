@@ -62,6 +62,9 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         c.allowsInlineMediaPlayback = true
         c.allowsPictureInPictureMediaPlayback = true
         c.mediaTypesRequiringUserActionForPlayback = []
+        #if targetEnvironment(simulator)
+        c.userContentController.addUserScript(WKUserScript(source: Self.silence, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        #endif
         // api.js goes first: it needs the page's untouched JSON reader.
         let source = (role == "home" ? ["api", "page"] : ["page"]).map { Bundle.main.url(forResource: $0, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "" }.joined(separator: "\n")
         c.userContentController.addUserScript(WKUserScript(source: "window.__role='\(role)';\n" + source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -75,6 +78,22 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         web.allowsBackForwardNavigationGestures = role == "account"
         web.scrollView.contentInsetAdjustmentBehavior = role == "account" ? .automatic : .never
     }
+
+    #if targetEnvironment(simulator)
+    /// The simulator plays through the Mac's speakers. Nothing in it may make a sound, whatever the page asks for.
+    private static let silence = """
+    (() => {
+      const P = HTMLMediaElement.prototype, muted = Object.getOwnPropertyDescriptor(P, 'muted'), volume = Object.getOwnPropertyDescriptor(P, 'volume'), play = P.play;
+      const hush = e => { if (e instanceof HTMLMediaElement) { if (!muted.get.call(e)) muted.set.call(e, true); if (volume.get.call(e) > 0) volume.set.call(e, 0); } };
+      Object.defineProperty(P, 'muted', { configurable: true, get: () => false, set() { hush(this); } });
+      Object.defineProperty(P, 'volume', { configurable: true, get: () => 1, set() { hush(this); } });
+      P.play = function () { hush(this); return play.call(this); };
+      for (const t of ['loadstart', 'loadedmetadata', 'play', 'playing', 'volumechange', 'timeupdate']) window.addEventListener(t, e => hush(e.target), true);
+      window.__reallySilent = e => muted.get.call(e) && volume.get.call(e) === 0;
+      delete window.AudioContext; delete window.webkitAudioContext;
+    })();
+    """
+    #endif
 
     func open(_ path: String, _ query: [String: String] = [:]) {
         var u = URLComponents(string: "https://m.youtube.com" + path)!
