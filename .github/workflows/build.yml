@@ -1,0 +1,22 @@
+name: Build
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  ipa:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: |
+          set -o pipefail
+          xcodebuild -project Player.xcodeproj -scheme Player -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -60
+      - run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Player.app Payload/
+          test -f Payload/Player.app/page.js
+          zip -qry Player.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: Player, path: Player.ipa }
