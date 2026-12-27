@@ -60,6 +60,10 @@
     while (stack.length) {
       const o = stack.pop();
       if (!o || typeof o !== 'object') continue;
+      if (role === 'home' && o.pivotBarItemRenderer) { // YouTube's own "You" button carries the account picture
+        const face = dig(o.pivotBarItemRenderer, 'thumbnails')?.at(-1)?.url;
+        if (face) send({ face: face.startsWith('//') ? 'https:' + face : face });
+      }
       for (const k in o) if (/(Renderer|Model)$/.test(k)) kinds[k] = (kinds[k] || 0) + 1;
       const v = o.videoWithContextRenderer || o.compactVideoRenderer || o.videoRenderer || o.playlistVideoRenderer || o.gridVideoRenderer, l = o.lockupViewModel;
       if (v?.videoId && !dig(v.navigationEndpoint, 'reelWatchEndpoint')) found.push(fromVideo(v));
@@ -208,6 +212,10 @@
     } catch (e) { tried.push('page ' + e.name); }
     send({ accountCheck: tried.join(', ') });
   };
+  if (role === 'home') addEventListener('load', () => { for (const ms of [2000, 5000]) setTimeout(() => {
+    const img = [...document.querySelectorAll('ytm-pivot-bar-renderer img,ytm-mobile-topbar-renderer img')].find(i => /(ggpht|googleusercontent)\.com/.test(i.src));
+    if (img && window.ytcfg?.get?.('LOGGED_IN')) send({ face: img.src });
+  }, ms); });
   if (role === 'home') addEventListener('load', () => setTimeout(() => { if (window.ytcfg?.get?.('LOGGED_IN')) window.__account(); }, 800));
 
   // In-page navigation does not pass through the app, so Shorts taps are stopped here too.
@@ -215,7 +223,7 @@
     if (isShort(e.target.closest?.('a')?.getAttribute('href'))) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
   const style = document.createElement('style');
-  style.textContent = 'ytm-reel-shelf-renderer,ytm-shorts-lockup-view-model,ytm-ad-slot-renderer,ytm-promoted-video-renderer,ytm-pivot-bar-item-renderer:has(.pivot-shorts){display:none!important}' + (role === 'player' ? 'html,body{background:#000!important;overflow:hidden!important}body *{visibility:hidden!important}video{visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;transform:none!important}.caption-window,.caption-window *{visibility:visible!important}' : '');
+  style.textContent = 'ytm-reel-shelf-renderer,ytm-shorts-lockup-view-model,ytm-ad-slot-renderer,ytm-promoted-video-renderer,ytm-pivot-bar-item-renderer:has(.pivot-shorts){display:none!important}' + (role === 'player' ? 'html,body{background:#000!important;overflow:hidden!important}body *{visibility:hidden!important}video{visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:var(--fit,contain)!important;transform:none!important}.caption-window,.caption-window *{visibility:visible!important}' : '');
   const addStyle = () => document.documentElement && (document.documentElement.append(style), true);
   if (!addStyle()) new MutationObserver((_, o) => { if (addStyle()) o.disconnect(); }).observe(document, { childList: true });
 })();

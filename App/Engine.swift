@@ -161,6 +161,8 @@ final class Engine: ObservableObject {
     @Published var quality = UserDefaults.standard.string(forKey: "quality") ?? "best"
     @Published var height = 0
     @Published var speed = 1.0
+    @Published var fill = UserDefaults.standard.object(forKey: "fill") as? Bool ?? true
+    var wide = false
     @Published var actions = Actions()
     @Published var shelf: Shelf?
     private var report: [String: Any] = [:]
@@ -194,6 +196,10 @@ final class Engine: ObservableObject {
         let args = UserDefaults.standard // only set when launched for screenshots
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
+        if args.bool(forKey: "frame") { // layout check: a solid block stands in for the picture
+            player.web.loadHTMLString("<video style='background:#0c6'></video>", baseURL: URL(string: "https://m.youtube.com/watch"))
+            Task { try? await Task.sleep(for: .seconds(3)); blocked = nil; turn(true) }
+        }
     }
 
     func show(_ s: Shelf) { shelf = s; library.load(s.path, s.query) }
@@ -231,6 +237,13 @@ final class Engine: ObservableObject {
         player.run("window.__setQuality && window.__setQuality('\(q)')")
     }
     func setSpeed(_ s: Double) { speed = s; player.run("window.__setSpeed && window.__setSpeed(\(s))") }
+    /// Full screen fills the whole display; upright always shows the whole picture.
+    func applyFit() { player.run("document.documentElement.style.setProperty('--fit', '\(wide && fill ? "cover" : "contain")')") }
+    func toggleFill() { fill.toggle(); UserDefaults.standard.set(fill, forKey: "fill"); applyFit() }
+    func turn(_ landscape: Bool) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        scene?.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+    }
     func press(_ what: String) { player.run("window.__press && window.__press('\(what)')") }
     func openChannel() {
         guard let id = current?.channelId, !id.isEmpty else { return }
@@ -254,6 +267,7 @@ final class Engine: ObservableObject {
     private func heard(_ m: [String: Any]) {
         guard current != nil else { return }
         if let p = m["playing"] as? Bool, p != playing { playing = p }
+        if m["qualities"] != nil { applyFit() }
         if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t; if t > 0, blocked != nil { blocked = nil } }
         if let d = (m["duration"] as? NSNumber)?.doubleValue, d != clock.duration { clock.duration = d }
         if let b = m["blocked"] as? String { blocked = b; playing = false }

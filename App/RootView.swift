@@ -101,22 +101,25 @@ struct PlayerView: View {
                 .overlay { if p == 0 { overlay(wide: wide) } }
                 .contentShape(Rectangle())
                 .onTapGesture { if engine.mini { settle(mini: false) } else { show(!controls) } }
-                .gesture(wide && !engine.mini ? nil : swipe(travel))
+                .gesture(swipe(travel, wide: wide))
                 .scaleEffect(scale, anchor: .topLeading)
                 .offset(y: y)
         }
         .offset(y: engine.current == nil ? size.height : 0)
         .animation(.spring(response: 0.38, dampingFraction: 0.88), value: engine.current == nil)
         .statusBarHidden(wide && engine.current != nil && !engine.mini)
+        .persistentSystemOverlays(wide && engine.current != nil && !engine.mini ? .hidden : .automatic)
+        .onChange(of: wide, initial: true) { _, now in engine.wide = now; engine.applyFit() }
         .onChange(of: engine.current?.id) { _, _ in show(true) }
         .sheet(isPresented: $settings) { SettingsSheet(engine: engine) }
         .sheet(isPresented: $channel) { ChannelSheet(engine: engine, feed: engine.channel) }
     }
 
-    private func swipe(_ travel: CGFloat) -> some Gesture {
+    private func swipe(_ travel: CGFloat, wide: Bool) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .onChanged { drag = $0.translation.height }
+            .onChanged { if !wide || engine.mini { drag = $0.translation.height } }
             .onEnded { v in
+                if wide, !engine.mini { if v.translation.height > 60 { engine.turn(false) }; return }
                 let end = (engine.mini ? 1 : 0) + v.predictedEndTranslation.height / travel
                 settle(mini: end > 0.4)
             }
@@ -151,12 +154,16 @@ struct PlayerView: View {
                         if !wide { icon("chevron.down", 18, "Minimise") { settle(mini: true) } }
                         Spacer()
                         icon("gearshape.fill", 18, "Quality and speed") { settings = true }
+                        if wide { icon(engine.fill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward", 18, engine.fill ? "Show whole picture" : "Fill screen") { engine.toggleFill() } }
                         icon("pip.enter", 18, "Picture in picture") { engine.pictureInPicture() }
                     }
                     Spacer()
-                    TimeSlider(clock: engine.clock, scrub: $scrub) { engine.seek($0); show(true) }
+                    HStack(spacing: 0) {
+                        TimeSlider(clock: engine.clock, scrub: $scrub) { engine.seek($0); show(true) }.frame(maxWidth: .infinity)
+                        icon(wide ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", 15, wide ? "Leave full screen" : "Full screen") { engine.turn(!wide) }
+                    }
                 }
-                .padding(.horizontal, wide ? insets.leading : 0).padding(.bottom, wide ? insets.bottom : 0)
+                .padding(.horizontal, wide ? max(insets.leading, insets.trailing) : 0).padding(.bottom, wide ? insets.bottom : 0)
             }
             .transition(.opacity)
         }
