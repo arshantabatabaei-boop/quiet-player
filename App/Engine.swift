@@ -18,6 +18,21 @@ struct Video: Identifiable, Equatable {
     }
 }
 
+extension Array where Element == Video {
+    /// YouTube sometimes leaves details out of one source and has them in the other.
+    mutating func fillGaps(from other: [Video]) {
+        for v in other {
+            guard let i = firstIndex(where: { $0.id == v.id }) else { continue }
+            var x = self[i]
+            if x.channel.isEmpty, !v.channel.isEmpty { x.channel = v.channel; x.info = v.info }
+            if x.info.count < v.info.count { x.info = v.info }
+            if x.length.isEmpty { x.length = v.length }
+            if x.avatar.isEmpty { x.avatar = v.avatar }
+            if x != self[i] { self[i] = x }
+        }
+    }
+}
+
 /// One YouTube page. Home and search pages sit hidden behind the native lists and supply their data.
 @MainActor
 final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -96,7 +111,9 @@ final class Feed: ObservableObject {
     func add(_ raw: Any?, page from: Any?) {
         // Ignore a late answer from the list that was open before.
         guard let from = from as? String, expects == "/" ? from.hasPrefix("/?") || from == "/" : from.contains(expects) else { return }
-        let new = (raw as? [[String: Any]] ?? []).compactMap(Video.init).filter { known.insert($0.id).inserted }
+        let all = (raw as? [[String: Any]] ?? []).compactMap(Video.init)
+        videos.fillGaps(from: all)
+        let new = all.filter { known.insert($0.id).inserted }
         if !new.isEmpty { videos += new; loading = false; problem = nil }
     }
     /// Keeps asking until YouTube answers with new videos, up to eight times.
@@ -219,7 +236,9 @@ final class Engine: ObservableObject {
             if page != relatedPage { related = []; relatedPage = page }
             let have = Set(related.map(\.id) + [current?.id ?? ""])
             var seen = have
-            related += list.compactMap(Video.init).filter { seen.insert($0.id).inserted }
+            let all = list.compactMap(Video.init)
+            related.fillGaps(from: all)
+            related += all.filter { seen.insert($0.id).inserted }
         }
     }
 }

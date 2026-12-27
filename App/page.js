@@ -41,9 +41,9 @@
     while (q.length) { const x = q.shift(); if (!x || typeof x !== 'object') continue; if (x[key] !== undefined) return x[key]; q.push(...Object.values(x)); }
   };
   const fromVideo = v => ({
-    id: v.videoId, title: text(v.headline || v.title), channel: text(v.shortBylineText || v.longBylineText),
+    id: v.videoId, title: text(v.headline || v.title), channel: text(v.shortBylineText || v.longBylineText) || (dig(v.channelThumbnail, 'label') || '').replace(/^Go to channel /, ''),
     info: [text(v.shortViewCountText), text(v.publishedTimeText)].filter(Boolean).join(' · '),
-    length: text(v.lengthText) || text(dig(v.thumbnailOverlays, 'thumbnailOverlayTimeStatusRenderer')?.text),
+    length: text(v.lengthText) || text(dig(v.thumbnailOverlays, 'thumbnailOverlayTimeStatusRenderer')?.text) || text(dig(v, 'thumbnailBadgeViewModel')?.text),
     avatar: dig(v.channelThumbnail, 'thumbnails')?.at(-1)?.url || '',
     watched: dig(v.thumbnailOverlays, 'percentDurationWatched') || 0,
   });
@@ -76,9 +76,9 @@
       const card = a.closest('ytm-rich-item-renderer,ytm-video-with-context-renderer,ytm-compact-video-renderer,ytm-playlist-video-renderer,yt-lockup-view-model,ytm-media-item');
       const title = card?.querySelector('h3,h4,.media-item-headline')?.textContent.trim();
       if (!title || card.closest('ytm-ad-slot-renderer') || card.querySelector('ytm-ad-slot-renderer,a[href*="/shorts/"]')) continue;
-      const parts = [...card.querySelectorAll('.ytm-badge-and-byline-item-byline,.yt-content-metadata-view-model__metadata-text')].map(e => e.textContent.trim()).filter(Boolean);
+      const parts = [...card.querySelectorAll('.ytmBadgeAndBylineRendererItemByline,.ytm-badge-and-byline-item-byline,.yt-content-metadata-view-model__metadata-text')].map(e => e.textContent.trim()).filter(Boolean);
       videos.push({ id: new URL(a.href).searchParams.get('v'), title, channel: parts[0] || '', info: parts.slice(1).join(' · '),
-        length: card.querySelector('ytm-thumbnail-overlay-time-status-renderer,.badge-shape-wiz__text,.yt-badge-shape__text')?.textContent.trim() || '', avatar: '', watched: 0 });
+        length: card.querySelector('ytm-thumbnail-overlay-time-status-renderer .ytBadgeShapeText,ytm-thumbnail-overlay-time-status-renderer,.badge-shape-wiz__text,.yt-badge-shape__text')?.textContent.trim() || '', avatar: '', watched: 0 });
     }
     if (videos.length) send({ videos, page: location.pathname + location.search });
   };
@@ -130,6 +130,7 @@
     let tries = 0;
     const start = setInterval(() => { const v = video(); if (++tries > 40 || (v && v.currentTime > 0)) return clearInterval(start); v?.play().catch(() => {}); }, 300);
   }
+  if (role !== 'account') addEventListener('load', () => { for (const ms of [1500, 4000]) setTimeout(collectDrawn, ms); });
   addEventListener('load', () => setTimeout(() => {
     const b = window.ytInitialData?.topbar?.mobileTopbarRenderer?.topbarButtons || [];
     send({ signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), face: dig(b.find(x => x.topbarMenuButtonRenderer?.avatar)?.topbarMenuButtonRenderer.avatar, 'thumbnails')?.at(-1)?.url || '' });
