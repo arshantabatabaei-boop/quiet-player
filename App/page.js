@@ -62,5 +62,6 @@
   }, true);
   const style = document.createElement('style');
   style.textContent = 'ytm-reel-shelf-renderer,ytm-shorts-lockup-view-model,ytm-ad-slot-renderer,ytm-promoted-video-renderer,ytm-pivot-bar-item-renderer:has(.pivot-shorts){display:none!important}';
-  document.documentElement.append(style);
+  const addStyle = () => document.documentElement && (document.documentElement.append(style), true);
+  if (!addStyle()) new MutationObserver((_, o) => { if (addStyle()) o.disconnect(); }).observe(document, { childList: true });
 })();
