@@ -39,7 +39,7 @@ struct RootView: View {
     }
 
     private func item(_ n: Int, _ icon: String, _ name: String) -> some View {
-        Button { tab = n } label: {
+        Button { tab = n; UISelectionFeedbackGenerator().selectionChanged() } label: {
             VStack(spacing: 3) { Image(systemName: icon).font(.system(size: 19)); Text(name).font(.caption2) }
                 .foregroundStyle(tab == n ? .white : .secondary).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
@@ -86,7 +86,8 @@ struct PlayerView: View {
         ZStack(alignment: .topLeading) {
             (wide ? Color.black : Look.back).opacity(p < 1 ? Double(1 - p) : 0).allowsHitTesting(p < 0.5)
             if !wide {
-                details.padding(.bottom, insets.bottom)
+                Details(video: engine.current, related: engine.related, play: engine.play) { engine.player.run("window.__more && window.__more()") }
+                    .equatable().padding(.bottom, insets.bottom)
                     .frame(width: size.width, height: max(0, size.height - insets.top - full.height))
                     .offset(y: y + full.height * scale).opacity(Double(max(0, 1 - p * 2.5))).allowsHitTesting(p == 0)
             }
@@ -116,6 +117,7 @@ struct PlayerView: View {
             }
     }
     private func settle(mini: Bool) {
+        if mini != engine.mini { UIImpactFeedbackGenerator(style: .soft).impactOccurred() }
         withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { engine.mini = mini; drag = 0 }
     }
     private func show(_ on: Bool) {
@@ -135,9 +137,9 @@ struct PlayerView: View {
             ZStack {
                 Color.black.opacity(0.45)
                 HStack(spacing: 44) {
-                    icon("gobackward.10", 26, "Back 10 seconds") { engine.seek(engine.time - 10) }
+                    icon("gobackward.10", 26, "Back 10 seconds") { engine.seek(engine.clock.time - 10) }
                     icon(engine.playing ? "pause.fill" : "play.fill", 38, engine.playing ? "Pause" : "Play") { engine.toggle() }
-                    icon("goforward.10", 26, "Forward 10 seconds") { engine.seek(engine.time + 10) }
+                    icon("goforward.10", 26, "Forward 10 seconds") { engine.seek(engine.clock.time + 10) }
                 }
                 VStack {
                     HStack {
@@ -146,17 +148,7 @@ struct PlayerView: View {
                         icon("pip.enter", 18, "Picture in picture") { engine.pictureInPicture() }
                     }
                     Spacer()
-                    if engine.duration > 0 {
-                        HStack(spacing: 10) {
-                            Text(clock(scrub ?? engine.time))
-                            Slider(value: Binding(get: { scrub ?? min(engine.time, engine.duration) }, set: { scrub = $0 }), in: 0...engine.duration) { editing in
-                                if !editing, let s = scrub { engine.seek(s); scrub = nil; show(true) }
-                            }
-                            .tint(Look.accent).accessibilityLabel("Position")
-                            Text(clock(engine.duration))
-                        }
-                        .font(.caption.monospacedDigit()).padding(.horizontal, 12).padding(.bottom, 4)
-                    }
+                    TimeSlider(clock: engine.clock, scrub: $scrub) { engine.seek($0); show(true) }
                 }
                 .padding(.horizontal, wide ? insets.leading : 0).padding(.bottom, wide ? insets.bottom : 0)
             }
@@ -166,22 +158,6 @@ struct PlayerView: View {
     private func icon(_ name: String, _ s: CGFloat, _ label: String, _ act: @escaping () -> Void) -> some View {
         Button { act(); show(true) } label: { Image(systemName: name).font(.system(size: s, weight: .semibold)).frame(width: 48, height: 48).contentShape(Rectangle()) }
             .accessibilityLabel(label)
-    }
-    private func clock(_ s: Double) -> String {
-        let n = Int(s)
-        return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%d:%02d", n / 60, n % 60)
-    }
-
-    private var details: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(engine.current?.title ?? "").font(.title3.bold())
-                Text(engine.current?.channel ?? "").font(.subheadline).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            VideoList(videos: engine.related, play: engine.play) { engine.player.run("window.__more && window.__more()") }
-        }
-        .scrollIndicators(.hidden)
     }
     private func miniBar(videoWidth: CGFloat) -> some View {
         HStack(spacing: 4) {
@@ -194,5 +170,47 @@ struct PlayerView: View {
             Button { engine.close() } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }.accessibilityLabel("Close")
         }
         .padding(.leading, videoWidth + 10).padding(.trailing, 6)
+    }
+}
+
+/// Redraws only when the video or suggestions change, not while the player is dragged.
+struct Details: View, Equatable {
+    let video: Video?, related: [Video]
+    let play: (Video) -> Void, more: () -> Void
+    static func == (a: Details, b: Details) -> Bool { a.video == b.video && a.related == b.related }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(video?.title ?? "").font(.title3.bold())
+                Text(video?.channel ?? "").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+            VideoList(videos: related, play: play, more: more)
+        }
+        .id(video?.id) // a new video starts at the top
+        .scrollIndicators(.hidden)
+    }
+}
+
+struct TimeSlider: View {
+    @ObservedObject var clock: Clock
+    @Binding var scrub: Double?
+    let seek: (Double) -> Void
+    var body: some View {
+        if clock.duration > 0 {
+            HStack(spacing: 10) {
+                Text(label(scrub ?? clock.time))
+                Slider(value: Binding(get: { scrub ?? min(clock.time, clock.duration) }, set: { scrub = $0 }), in: 0...clock.duration) { editing in
+                    if !editing, let s = scrub { scrub = nil; seek(s) }
+                }
+                .tint(Look.accent).accessibilityLabel("Position")
+                Text(label(clock.duration))
+            }
+            .font(.caption.monospacedDigit()).padding(.horizontal, 12).padding(.bottom, 4)
+        }
+    }
+    private func label(_ s: Double) -> String {
+        let n = Int(s)
+        return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%d:%02d", n / 60, n % 60)
     }
 }

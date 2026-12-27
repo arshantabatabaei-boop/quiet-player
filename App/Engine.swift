@@ -121,8 +121,16 @@ enum Shelf: String, CaseIterable, Identifiable {
     var query: [String: String] { switch self { case .liked: ["list": "LL"]; case .later: ["list": "WL"]; default: [:] } }
 }
 
+/// Kept apart from Engine so a ticking clock redraws only the time slider, never the lists.
+@MainActor
+final class Clock: ObservableObject {
+    @Published var time = 0.0
+    @Published var duration = 0.0
+}
+
 @MainActor
 final class Engine: ObservableObject {
+    let clock = Clock()
     let home = Feed(role: "home"), search = Feed(role: "search"), library = Feed(role: "library")
     @Published var face = ""
     @Published var shelf: Shelf?
@@ -132,8 +140,6 @@ final class Engine: ObservableObject {
     @Published var current: Video?
     @Published var related: [Video] = []
     @Published var playing = false
-    @Published var time = 0.0
-    @Published var duration = 0.0
     @Published var blocked: String?
     @Published var mini = false
     private var relatedPage = ""
@@ -180,7 +186,7 @@ final class Engine: ObservableObject {
 
     func play(_ v: Video) {
         if v.id == current?.id { mini = false; return }
-        current = v; related = []; relatedPage = ""; time = 0; duration = 0; blocked = nil; playing = true; mini = false
+        current = v; related = []; relatedPage = ""; clock.time = 0; clock.duration = 0; blocked = nil; playing = true; mini = false
         player.open("/watch", ["v": v.id])
     }
     func close() {
@@ -192,8 +198,8 @@ final class Engine: ObservableObject {
         player.run(playing ? "document.querySelector('video')?.play()" : "document.querySelector('video')?.pause()")
     }
     func seek(_ t: Double) {
-        time = max(0, duration > 0 ? min(t, duration) : t)
-        player.run("(v => { if (v) v.currentTime = \(time) })(document.querySelector('video'))")
+        clock.time = max(0, clock.duration > 0 ? min(t, clock.duration) : t)
+        player.run("(v => { if (v) v.currentTime = \(clock.time) })(document.querySelector('video'))")
     }
     func pictureInPicture() { player.run("document.querySelector('video')?.webkitSetPresentationMode?.('picture-in-picture')") }
     func wentToBackground() { if playing { player.run("window.__resume && window.__resume()") } }
@@ -201,11 +207,12 @@ final class Engine: ObservableObject {
     private func heard(_ m: [String: Any]) {
         guard current != nil else { return }
         if let p = m["playing"] as? Bool, p != playing { playing = p }
-        if let t = (m["time"] as? NSNumber)?.doubleValue { time = t; if t > 0 { blocked = nil } }
-        if let d = (m["duration"] as? NSNumber)?.doubleValue { duration = d }
+        if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t; if t > 0, blocked != nil { blocked = nil } }
+        if let d = (m["duration"] as? NSNumber)?.doubleValue, d != clock.duration { clock.duration = d }
         if let b = m["blocked"] as? String { blocked = b; playing = false }
         if let n = m["now"] as? [String: Any], let v = Video(n) {
-            if v.id != current?.id { current = v } else { current?.title = v.title; current?.channel = v.channel }
+            if v.id != current?.id { current = v }
+            else if v.title != current?.title || v.channel != current?.channel { current?.title = v.title; current?.channel = v.channel }
         }
         if let list = m["videos"] as? [[String: Any]] {
             let page = m["page"] as? String ?? ""

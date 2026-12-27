@@ -17,11 +17,11 @@ struct WebView: UIViewRepresentable {
 struct Picture: View {
     let urls: [String]
     @State private var image: UIImage?
-    private static let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.countLimit = 150; return c }()
+    private static let cache: NSCache<NSString, UIImage> = { let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 90_000_000; return c }()
 
     var body: some View {
         Rectangle().fill(Look.raised)
-            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill().transition(.opacity) } }
             .clipped()
             .task(id: urls) {
                 image = nil
@@ -29,14 +29,24 @@ struct Picture: View {
                     if let hit = Self.cache.object(forKey: u as NSString) { image = hit; return }
                     guard let url = URL(string: u), let (data, r) = try? await URLSession.shared.data(from: url),
                           (r as? HTTPURLResponse)?.statusCode == 200, let raw = UIImage(data: data) else { continue }
-                    let ready = await raw.byPreparingForDisplay() ?? raw
-                    Self.cache.setObject(ready, forKey: u as NSString)
-                    if !Task.isCancelled { image = ready }
+                    // Decode no larger than the screen needs; full size would cost several MB each.
+                    let fit = min(1, 1100 / max(raw.size.width, 1))
+                    let ready = await raw.byPreparingThumbnail(ofSize: CGSize(width: raw.size.width * fit, height: raw.size.height * fit)) ?? raw
+                    Self.cache.setObject(ready, forKey: u as NSString, cost: Int(ready.size.width * ready.size.height * 4))
+                    if !Task.isCancelled { withAnimation(.easeOut(duration: 0.2)) { image = ready } }
                     return
                 }
             }
     }
     static func cover(_ id: String) -> [String] { ["hq720", "hqdefault"].map { "https://i.ytimg.com/vi/\(id)/\($0).jpg" } }
+}
+
+/// Cards sink slightly under the finger, like the App Store.
+struct Pressable: ButtonStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        c.label.scaleEffect(c.isPressed ? 0.975 : 1).opacity(c.isPressed ? 0.85 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: c.isPressed)
+    }
 }
 
 struct VideoCard: View {
@@ -61,7 +71,7 @@ struct VideoCard: View {
             HStack(alignment: .top, spacing: 10) {
                 if !video.avatar.isEmpty { Picture(urls: [video.avatar]).frame(width: 34, height: 34).clipShape(Circle()) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
                     Text([video.channel, video.info].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -70,7 +80,6 @@ struct VideoCard: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -82,8 +91,7 @@ struct VideoList: View {
     var body: some View {
         LazyVStack(spacing: 24) {
             ForEach(videos) { v in
-                VideoCard(video: v)
-                    .onTapGesture { play(v) }
+                Button { play(v) } label: { VideoCard(video: v) }.buttonStyle(Pressable())
                     .onAppear { if v.id == videos.suffix(4).first?.id { more() } }
             }
             if let feed, !videos.isEmpty { MoreRow(feed: feed) } // lazy, so it only runs when you reach the end
