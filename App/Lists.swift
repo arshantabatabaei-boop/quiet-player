@@ -171,7 +171,10 @@ struct YouScreen: View {
         ScrollView {
             HStack(spacing: 12) {
                 Face(url: engine.face, size: 44)
-                Text("You").font(.largeTitle.bold())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(engine.name.isEmpty ? "You" : engine.name).font(.title.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                    if !engine.handle.isEmpty { Text(engine.handle).font(.footnote).foregroundStyle(.secondary) }
+                }
                 Spacer()
                 if engine.signedIn == true { Button("Sign out") { leaving = true }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44) }
             }

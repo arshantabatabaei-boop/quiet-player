@@ -41,7 +41,7 @@
     while (q.length) { const x = q.shift(); if (!x || typeof x !== 'object') continue; if (x[key] !== undefined) return x[key]; q.push(...Object.values(x)); }
   };
   const fromVideo = v => ({
-    id: v.videoId, title: text(v.headline || v.title), channel: text(v.shortBylineText || v.longBylineText) || (dig(v.channelThumbnail, 'label') || '').replace(/^Go to channel /, ''),
+    id: v.videoId, title: text(v.headline || v.title), channel: text(v.shortBylineText || v.longBylineText) || ((dig(v.channelThumbnail, 'label') || '').match(/^Go to channel (.+)/) || [])[1] || '',
     info: [text(v.shortViewCountText), text(v.publishedTimeText)].filter(Boolean).join(' · '),
     length: text(v.lengthText) || text(dig(v.thumbnailOverlays, 'thumbnailOverlayTimeStatusRenderer')?.text) || text(dig(v, 'thumbnailBadgeViewModel')?.text),
     avatar: dig(v.channelThumbnail, 'thumbnails')?.at(-1)?.url || '',
@@ -85,7 +85,7 @@
   const inspectPlayer = r => {
     if (role !== 'player' || !r?.playabilityStatus) return;
     const d = r.videoDetails, st = r.playabilityStatus;
-    if (d?.videoId) send({ now: { id: d.videoId, title: d.title || '', channel: d.author || '' } });
+    if (d?.videoId) send({ now: { id: d.videoId, title: d.title || '', channel: d.author || '', channelId: d.channelId || '' } });
     if (st.status !== 'OK') send({ blocked: text(st.reason) || st.reason || 'This video can’t be played here.' });
   };
   const safe = v => { try { clean(v); collect(v); inspectPlayer(v); return v; } catch (e) { console.error('clean failed', e); return v; } };
@@ -127,6 +127,43 @@
     document.addEventListener('timeupdate', () => tell(false), true);
     // The delay tells a pause caused by locking the phone from one the user made.
     document.addEventListener('pause', () => setTimeout(() => tell(true), 700), true);
+    // YouTube starts videos muted when no finger pressed play. This app has no mute button, so muted is always wrong.
+    const mp = () => document.querySelector('#movie_player');
+    const unmute = () => { const v = video(), m = mp(); if (!v || !v.currentSrc) return; if (m?.isMuted?.()) m.unMute(); if (v.muted) v.muted = false; if ((m?.getVolume?.() ?? 100) < 100) m.setVolume(100); };
+    for (const e of ['loadedmetadata', 'playing', 'volumechange']) document.addEventListener(e, unmute, true);
+
+    // 'best' holds the highest quality the video has, instead of letting YouTube lower it.
+    let applied = '';
+    const wanted = () => localStorage.getItem('player-quality') || 'best';
+    const applyQuality = () => {
+      const m = mp(), all = (m?.getAvailableQualityData?.() || []).filter(q => q.isPlayable !== false && !q.paygatedQualityDetails && q.quality !== 'auto');
+      if (!all.length) return;
+      const w = wanted(), at = ['highres', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
+      const pick = w === 'auto' ? 'auto' : w === 'best' ? all[0].quality : (all.find(q => at.indexOf(q.quality) >= at.indexOf(w)) || all.at(-1)).quality;
+      const key = m.getVideoData?.()?.video_id + pick;
+      if (key !== applied) { applied = key; m.setPlaybackQualityRange?.(pick, pick); }
+      send({ qualities: all.map(q => ({ id: q.quality, label: q.qualityLabel })), quality: w, height: video()?.videoHeight || 0 });
+    };
+    window.__setQuality = w => { localStorage.setItem('player-quality', w); applied = ''; applyQuality(); };
+    window.__setSpeed = r => { mp()?.setPlaybackRate?.(r); const v = video(); if (v) v.playbackRate = r; };
+    document.addEventListener('playing', () => { applyQuality(); setTimeout(applyQuality, 1500); }, true);
+    document.addEventListener('resize', applyQuality, true);
+
+    // Like and subscribe press YouTube's own buttons, so they count on the account as usual.
+    const press = { like: 'like-button-view-model button', dislike: 'dislike-button-view-model button', subscribe: 'yt-subscribe-button-view-model button,ytm-subscribe-button-renderer button' };
+    const on = k => document.querySelector(press[k])?.getAttribute('aria-pressed') === 'true';
+    let subscribed;
+    const tellActions = () => {
+      if (!document.querySelector(press.like)) return;
+      subscribed ??= !!dig(window.ytInitialData?.frameworkUpdates, 'subscriptionStateEntity')?.subscribed;
+      send({ actions: { liked: on('like'), disliked: on('dislike'), subscribed, likes: document.querySelector(press.like).textContent.trim() } });
+    };
+    window.__press = k => {
+      if (k === 'subscribe' && subscribed) return; // pressing again would open a hidden menu
+      document.querySelector(press[k])?.click(); if (k === 'subscribe') subscribed = true;
+      for (const ms of [300, 1500]) setTimeout(tellActions, ms);
+    };
+    for (const ms of [1500, 3000, 6000]) setTimeout(tellActions, ms);
     let tries = 0;
     const start = setInterval(() => { const v = video(); if (++tries > 40 || (v && v.currentTime > 0)) return clearInterval(start); v?.play().catch(() => {}); }, 300);
   }
@@ -135,6 +172,22 @@
     const b = window.ytInitialData?.topbar?.mobileTopbarRenderer?.topbarButtons || [];
     send({ signedIn: !!window.ytcfg?.get?.('LOGGED_IN'), face: dig(b.find(x => x.topbarMenuButtonRenderer?.avatar)?.topbarMenuButtonRenderer.avatar, 'thumbnails')?.at(-1)?.url || '' });
   }, 300));
+
+  // The name and picture come from the same request YouTube's own account menu makes, using this page's own sign-in.
+  if (role === 'home') addEventListener('load', () => setTimeout(async () => {
+    try {
+      if (!window.ytcfg?.get?.('LOGGED_IN')) return;
+      const sid = (document.cookie.match(/(?:^|; )(?:SAPISID|__Secure-3PAPISID)=([^;]+)/) || [])[1];
+      if (!sid) return send({ accountCheck: 'no session' });
+      const t = Math.floor(Date.now() / 1000), sum = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${t} ${sid} ${location.origin}`));
+      const hash = [...new Uint8Array(sum)].map(b => b.toString(16).padStart(2, '0')).join('');
+      const r = await fetch('/youtubei/v1/account/account_menu?prettyPrint=false', { method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json', Authorization: `SAPISIDHASH ${t}_${hash}`, 'X-Origin': location.origin, 'X-Goog-AuthUser': String(ytcfg.get('SESSION_INDEX') || 0) },
+        body: JSON.stringify({ context: ytcfg.get('INNERTUBE_CONTEXT') }) });
+      const h = dig(await r.json(), 'activeAccountHeaderRenderer');
+      send({ accountCheck: r.status + (h ? ' found' : ' no header'), name: text(h?.accountName), handle: text(h?.channelHandle), face: h?.accountPhoto?.thumbnails?.at(-1)?.url || '' });
+    } catch (e) { send({ accountCheck: 'failed: ' + e.name }); }
+  }, 800));
 
   // In-page navigation does not pass through the app, so Shorts taps are stopped here too.
   document.addEventListener('click', e => {

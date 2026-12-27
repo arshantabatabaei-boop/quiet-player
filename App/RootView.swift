@@ -14,6 +14,7 @@ struct RootView: View {
                 WebView(view: engine.home.page.web).accessibilityHidden(true)
                 WebView(view: engine.search.page.web).accessibilityHidden(true)
                 WebView(view: engine.library.page.web).accessibilityHidden(true)
+                WebView(view: engine.channel.page.web).accessibilityHidden(true)
                 Look.back
                 ZStack {
                     HomeScreen(engine: engine, feed: engine.home, account: { tab = 2 }, signIn: { account = true }).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
@@ -72,6 +73,8 @@ struct PlayerView: View {
     let size: CGSize, insets: EdgeInsets, bar: CGFloat
     @State private var drag: CGFloat = 0
     @State private var controls = true
+    @State private var settings = false
+    @State private var channel = false
     @State private var scrub: Double?
     @State private var hide: Task<Void, Never>?
 
@@ -86,7 +89,7 @@ struct PlayerView: View {
         ZStack(alignment: .topLeading) {
             (wide ? Color.black : Look.back).opacity(p < 1 ? Double(1 - p) : 0).allowsHitTesting(p < 0.5)
             if !wide {
-                Details(video: engine.current, related: engine.related, play: engine.play) { engine.player.run("window.__more && window.__more()") }
+                Details(engine: engine, video: engine.current, related: engine.related, openChannel: { engine.openChannel(); channel = true }, play: engine.play) { engine.player.run("window.__more && window.__more()") }
                     .equatable().padding(.bottom, insets.bottom)
                     .frame(width: size.width, height: max(0, size.height - insets.top - full.height))
                     .offset(y: y + full.height * scale).opacity(Double(max(0, 1 - p * 2.5))).allowsHitTesting(p == 0)
@@ -106,6 +109,8 @@ struct PlayerView: View {
         .animation(.spring(response: 0.38, dampingFraction: 0.88), value: engine.current == nil)
         .statusBarHidden(wide && engine.current != nil && !engine.mini)
         .onChange(of: engine.current?.id) { _, _ in show(true) }
+        .sheet(isPresented: $settings) { SettingsSheet(engine: engine) }
+        .sheet(isPresented: $channel) { ChannelSheet(engine: engine, feed: engine.channel) }
     }
 
     private func swipe(_ travel: CGFloat) -> some Gesture {
@@ -145,6 +150,7 @@ struct PlayerView: View {
                     HStack {
                         if !wide { icon("chevron.down", 18, "Minimise") { settle(mini: true) } }
                         Spacer()
+                        icon("gearshape.fill", 18, "Quality and speed") { settings = true }
                         icon("pip.enter", 18, "Picture in picture") { engine.pictureInPicture() }
                     }
                     Spacer()
@@ -175,14 +181,16 @@ struct PlayerView: View {
 
 /// Redraws only when the video or suggestions change, not while the player is dragged.
 struct Details: View, Equatable {
+    let engine: Engine
     let video: Video?, related: [Video]
+    let openChannel: () -> Void
     let play: (Video) -> Void, more: () -> Void
     static func == (a: Details, b: Details) -> Bool { a.video == b.video && a.related == b.related }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 Text(video?.title ?? "").font(.title3.bold())
-                Text(video?.channel ?? "").font(.subheadline).foregroundStyle(.secondary)
+                ActionRow(engine: engine, openChannel: openChannel)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
             VideoList(videos: related, play: play, more: more)
@@ -212,5 +220,90 @@ struct TimeSlider: View {
     private func label(_ s: Double) -> String {
         let n = Int(s)
         return n >= 3600 ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60) : String(format: "%d:%02d", n / 60, n % 60)
+    }
+}
+
+struct ActionRow: View {
+    @ObservedObject var engine: Engine
+    let openChannel: () -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Button(action: openChannel) {
+                HStack(spacing: 4) {
+                    Text(engine.current?.channel ?? "").lineLimit(1)
+                    if engine.current?.channelId.isEmpty == false { Image(systemName: "chevron.right").font(.caption2.weight(.bold)) }
+                }
+                .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44)
+            }
+            .disabled(engine.current?.channelId.isEmpty != false)
+            Spacer(minLength: 8)
+            if engine.signedIn == true, engine.actions.ready {
+                let a = engine.actions
+                Button { engine.press("like") } label: {
+                    HStack(spacing: 5) { Image(systemName: a.liked ? "hand.thumbsup.fill" : "hand.thumbsup"); Text(a.likes).font(.footnote) }.frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Like").accessibilityAddTraits(a.liked ? .isSelected : [])
+                Button { engine.press("dislike") } label: { Image(systemName: a.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown").frame(width: 40, height: 44) }
+                    .accessibilityLabel("Dislike").accessibilityAddTraits(a.disliked ? .isSelected : [])
+                Button { engine.press("subscribe") } label: {
+                    Text(a.subscribed ? "Subscribed" : "Subscribe").font(.footnote.weight(.semibold)).padding(.horizontal, 13).frame(height: 32)
+                        .foregroundStyle(a.subscribed ? .white : .black).background(a.subscribed ? Look.raised : .white, in: Capsule())
+                }
+                .disabled(a.subscribed)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: engine.actions.liked)
+    }
+}
+
+struct SettingsSheet: View {
+    @ObservedObject var engine: Engine
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    row("Best available", engine.quality == "best") { engine.setQuality("best") }
+                    ForEach(engine.qualities) { q in row(q.label, engine.quality == q.id) { engine.setQuality(q.id) } }
+                    row("Auto", engine.quality == "auto") { engine.setQuality("auto") }
+                } header: { Text("Quality") } footer: {
+                    Text(engine.height > 0 ? "Now playing in \(engine.height)p. Higher quality uses more battery and data." : "Higher quality uses more battery and data.")
+                }
+                Section("Speed") {
+                    Picker("Speed", selection: Binding(get: { engine.speed }, set: { engine.setSpeed($0) })) {
+                        ForEach([0.75, 1, 1.25, 1.5, 2], id: \.self) { Text($0 == 1 ? "Normal" : "\($0.formatted())×").tag($0) }
+                    }
+                    .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                }
+            }
+            .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+    private func row(_ t: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { HStack { Text(t); Spacer(); if on { Image(systemName: "checkmark").fontWeight(.semibold) } }.contentShape(Rectangle()) }
+            .foregroundStyle(.white).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+struct ChannelSheet: View {
+    @ObservedObject var engine: Engine
+    @ObservedObject var feed: Feed
+    @State private var title = ""
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VideoList(videos: feed.videos, play: { engine.play($0); dismiss() }, more: feed.more, feed: feed).padding(.top, 10)
+                if feed.videos.isEmpty {
+                    if feed.loading { ProgressView().padding(.top, 100) } else { Notice(title: "Nothing here", detail: feed.problem ?? "This channel has no normal videos.") }
+                }
+            }
+            .background(Look.back).scrollIndicators(.hidden)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .onAppear { title = engine.current?.channel ?? "" }
     }
 }

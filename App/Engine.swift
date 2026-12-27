@@ -6,6 +6,7 @@ struct Video: Identifiable, Equatable {
     var title: String, channel: String
     var info = "", length = "", avatar = ""
     var watched = 0.0
+    var channelId = ""
 
     init(id: String, title: String, channel: String) { self.id = id; self.title = title; self.channel = channel }
     init?(_ d: [String: Any]) {
@@ -14,6 +15,7 @@ struct Video: Identifiable, Equatable {
         info = d["info"] as? String ?? ""
         length = d["length"] as? String ?? ""
         avatar = d["avatar"] as? String ?? ""
+        channelId = d["channelId"] as? String ?? ""
         watched = (d["watched"] as? NSNumber)?.doubleValue ?? 0
     }
 }
@@ -94,9 +96,9 @@ final class Feed: ObservableObject {
         page.onFailure = { [weak self] in self?.problem = $0; self?.loading = false }
     }
 
-    func load(_ path: String, _ query: [String: String] = [:]) {
+    func load(_ path: String, _ query: [String: String] = [:], expecting: String? = nil) {
         videos = []; known = []; problem = nil; loading = true
-        expects = query["list"].map { "list=" + $0 } ?? path
+        expects = expecting ?? query["list"].map { "list=" + $0 } ?? path
         attempt += 1
         let mine = attempt
         page.open(path, query)
@@ -131,6 +133,9 @@ final class Feed: ObservableObject {
     }
 }
 
+struct Quality: Identifiable, Equatable { let id: String, label: String }
+struct Actions: Equatable { var ready = false, liked = false, disliked = false, subscribed = false, likes = "" }
+
 enum Shelf: String, CaseIterable, Identifiable {
     case subscriptions = "Subscriptions", history = "History", liked = "Liked", later = "Watch later"
     var id: String { rawValue }
@@ -148,8 +153,15 @@ final class Clock: ObservableObject {
 @MainActor
 final class Engine: ObservableObject {
     let clock = Clock()
-    let home = Feed(role: "home"), search = Feed(role: "search"), library = Feed(role: "library")
+    let home = Feed(role: "home"), search = Feed(role: "search"), library = Feed(role: "library"), channel = Feed(role: "channel")
     @Published var face = ""
+    @Published var name = ""
+    @Published var handle = ""
+    @Published var qualities: [Quality] = []
+    @Published var quality = UserDefaults.standard.string(forKey: "quality") ?? "best"
+    @Published var height = 0
+    @Published var speed = 1.0
+    @Published var actions = Actions()
     @Published var shelf: Shelf?
     private var report: [String: Any] = [:]
     let player = Page(role: "player")
@@ -166,9 +178,12 @@ final class Engine: ObservableObject {
             self?.home.add(m["videos"], page: m["page"])
             if let s = m["signedIn"] as? Bool { self?.signedIn = s }
             if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
+            if let n = m["name"] as? String, !n.isEmpty { self?.name = n; self?.handle = m["handle"] as? String ?? "" }
+            if let c = m["accountCheck"] as? String { self?.report["account"] = c }
             self?.note("home", m, self?.home)
         }
         search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
+        channel.page.onMessage = { [weak self] in self?.channel.add($0["videos"], page: $0["page"]) }
         library.page.onMessage = { [weak self] in
             self?.library.add($0["videos"], page: $0["page"])
             self?.note("library", $0, self?.library)
@@ -184,7 +199,7 @@ final class Engine: ObservableObject {
     func show(_ s: Shelf) { shelf = s; library.load(s.path, s.query) }
 
     func signOut() {
-        close(); shelf = nil; face = ""
+        close(); shelf = nil; face = ""; name = ""; handle = ""
         let store = WKWebsiteDataStore.default()
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in self?.signedIn = false; self?.home.load("/") }
@@ -203,8 +218,20 @@ final class Engine: ObservableObject {
 
     func play(_ v: Video) {
         if v.id == current?.id { mini = false; return }
+        qualities = []; height = 0; speed = 1; actions = Actions()
         current = v; related = []; relatedPage = ""; clock.time = 0; clock.duration = 0; blocked = nil; playing = true; mini = false
         player.open("/watch", ["v": v.id])
+    }
+    func setQuality(_ q: String) {
+        quality = q
+        UserDefaults.standard.set(q, forKey: "quality")
+        player.run("window.__setQuality && window.__setQuality('\(q)')")
+    }
+    func setSpeed(_ s: Double) { speed = s; player.run("window.__setSpeed && window.__setSpeed(\(s))") }
+    func press(_ what: String) { player.run("window.__press && window.__press('\(what)')") }
+    func openChannel() {
+        guard let id = current?.channelId, !id.isEmpty else { return }
+        channel.load("/channel/\(id)/videos", expecting: "/videos")
     }
     func close() {
         current = nil; related = []; playing = false
@@ -229,7 +256,19 @@ final class Engine: ObservableObject {
         if let b = m["blocked"] as? String { blocked = b; playing = false }
         if let n = m["now"] as? [String: Any], let v = Video(n) {
             if v.id != current?.id { current = v }
-            else if v.title != current?.title || v.channel != current?.channel { current?.title = v.title; current?.channel = v.channel }
+            else if v.title != current?.title || v.channel != current?.channel || v.channelId != current?.channelId {
+                current?.title = v.title; current?.channel = v.channel; current?.channelId = v.channelId
+            }
+        }
+        if let q = m["qualities"] as? [[String: String]] {
+            let all = q.map { Quality(id: $0["id"] ?? "", label: $0["label"] ?? "") }
+            if all != qualities { qualities = all }
+            height = (m["height"] as? NSNumber)?.intValue ?? 0
+            if let page = m["quality"] as? String, page != quality { setQuality(quality) }
+        }
+        if let a = m["actions"] as? [String: Any] {
+            let new = Actions(ready: true, liked: a["liked"] as? Bool ?? false, disliked: a["disliked"] as? Bool ?? false, subscribed: a["subscribed"] as? Bool ?? false, likes: a["likes"] as? String ?? "")
+            if new != actions { actions = new }
         }
         if let list = m["videos"] as? [[String: Any]] {
             let page = m["page"] as? String ?? ""
