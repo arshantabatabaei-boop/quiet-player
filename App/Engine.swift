@@ -46,8 +46,18 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let web: WKWebView
     var onMessage: ([String: Any]) -> Void = { _ in }
     var onFailure: (String) -> Void = { _ in }
+    private let lean: Bool
+
+    /// The hidden list pages only supply data. Without this they also download preview clips and every picture a second time.
+    private static let savings = Task { @MainActor () -> WKContentRuleList? in
+        let rules = #"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},{"trigger":{"url-filter":"googlevideo\.com"},"action":{"type":"block"}}]"#
+        return try? await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "lists-1", encodedContentRuleList: rules)
+    }
+    private var ruled = false
+    private var opening: Task<Void, Never>?
 
     init(role: String) {
+        lean = role != "player" && role != "account"
         let c = WKWebViewConfiguration()
         c.allowsInlineMediaPlayback = true
         c.allowsPictureInPictureMediaPlayback = true
@@ -68,7 +78,16 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     func open(_ path: String, _ query: [String: String] = [:]) {
         var u = URLComponents(string: "https://m.youtube.com" + path)!
         if !query.isEmpty { u.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
-        web.load(URLRequest(url: u.url!))
+        let request = URLRequest(url: u.url!)
+        guard lean, !ruled else { web.load(request); return }
+        opening?.cancel()
+        opening = Task {
+            let rules = await Page.savings.value
+            if Task.isCancelled { return }
+            if let rules, !ruled { web.configuration.userContentController.add(rules) }
+            ruled = true
+            web.load(request)
+        }
     }
     func run(_ js: String) { web.evaluateJavaScript(js + ";0") }
 
@@ -173,6 +192,9 @@ final class Engine: ObservableObject {
     @Published var actions = Actions()
     @Published var shelf: Shelf?
     private var report: [String: Any] = [:]
+    private let launched = Date()
+    private var tapped: Date?
+    private var starts: [Double] = []
     let player = Page(role: "player")
     @Published var signedIn: Bool?
     @Published var current: Video?
@@ -189,6 +211,7 @@ final class Engine: ObservableObject {
             if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
             if let n = m["name"] as? String, !n.isEmpty { self?.name = n; self?.handle = m["handle"] as? String ?? "" }
             if let c = m["accountCheck"] as? String { self?.report["account"] = c; self?.saveReport() }
+            if let self, self.report["feedSeconds"] == nil, !self.home.videos.isEmpty { self.report["feedSeconds"] = Date().timeIntervalSince(self.launched); self.report["version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"]; self.saveReport() }
             self?.note("home", m, self?.home)
         }
         search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
@@ -242,6 +265,7 @@ final class Engine: ObservableObject {
         if v.id == current?.id { mini = false; return }
         qualities = []; height = 0; speed = 1; actions = Actions()
         current = v; related = []; relatedPage = ""; clock.time = 0; clock.duration = 0; blocked = nil; playing = true; mini = false
+        tapped = Date()
         player.open("/watch", ["v": v.id])
     }
     func setQuality(_ q: String) {
@@ -286,7 +310,9 @@ final class Engine: ObservableObject {
         guard current != nil else { return }
         if let p = m["playing"] as? Bool, p != playing { playing = p }
         if m["qualities"] != nil { applyFit(); if captions { setCaptions(true) } }
-        if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t; if t > 0, blocked != nil { blocked = nil } }
+        if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t
+            if t > 0, let from = tapped { tapped = nil; starts = Array((starts + [Date().timeIntervalSince(from)]).suffix(10)); report["videoStartSeconds"] = starts; saveReport() }
+            if t > 0, blocked != nil { blocked = nil } }
         if let d = (m["duration"] as? NSNumber)?.doubleValue, d != clock.duration { clock.duration = d }
         if let b = m["blocked"] as? String, !checking { blocked = b; playing = false }
         if let n = m["now"] as? [String: Any], let v = Video(n) {
