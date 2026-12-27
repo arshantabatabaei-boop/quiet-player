@@ -17,6 +17,29 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Player.app Payload/
           test -f Payload/Player.app/page.js
+          test -f Payload/Player.app/Assets.car
           zip -qry Player.ipa Payload
       - uses: actions/upload-artifact@v4
         with: { name: Player, path: Player.ipa }
+  shot:
+    if: contains(github.event.head_commit.message, '[shot]')
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen generate
+      - run: |
+          set -eo pipefail
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot $ID
+          xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
+          xcrun simctl bootstatus $ID
+          xcrun simctl install $ID build/Build/Products/Debug-iphonesimulator/Player.app
+          xcrun simctl launch $ID local.player.app
+          sleep 25
+          xcrun simctl io $ID screenshot app.png
+          xcrun simctl terminate $ID local.player.app
+          sleep 3
+          xcrun simctl io $ID screenshot home.png
+      - uses: actions/upload-artifact@v4
+        with: { name: shots, path: '*.png' }
