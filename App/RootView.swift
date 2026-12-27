@@ -276,6 +276,7 @@ struct SettingsSheet: View {
                 } header: { Text("Quality") } footer: {
                     Text(engine.height > 0 ? "Now playing in \(engine.height)p. Higher quality uses more battery and data." : "Higher quality uses more battery and data.")
                 }
+                Section { Toggle("Captions", isOn: Binding(get: { engine.captions }, set: { engine.setCaptions($0) })).tint(Look.accent) }
                 Section("Speed") {
                     Picker("Speed", selection: Binding(get: { engine.speed }, set: { engine.setSpeed($0) })) {
                         ForEach([0.75, 1, 1.25, 1.5, 2], id: \.self) { Text($0 == 1 ? "Normal" : "\($0.formatted())×").tag($0) }

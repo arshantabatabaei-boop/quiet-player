@@ -35,6 +35,11 @@ extension Array where Element == Video {
     }
 }
 
+/// Tells the page there is no notch, so the picture may use the whole screen.
+final class EdgeWebView: WKWebView {
+    override var safeAreaInsets: UIEdgeInsets { .zero }
+}
+
 /// One YouTube page. Home and search pages sit hidden behind the native lists and supply their data.
 @MainActor
 final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -49,7 +54,8 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         c.mediaTypesRequiringUserActionForPlayback = []
         let source = Bundle.main.url(forResource: "page", withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         c.userContentController.addUserScript(WKUserScript(source: "window.__role='\(role)';\n" + source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 780), configuration: c)
+        let frame = CGRect(x: 0, y: 0, width: 390, height: 780)
+        web = role == "player" ? EdgeWebView(frame: frame, configuration: c) : WKWebView(frame: frame, configuration: c)
         super.init()
         c.userContentController.add(self, name: "player")
         web.navigationDelegate = self
@@ -163,6 +169,7 @@ final class Engine: ObservableObject {
     @Published var speed = 1.0
     @Published var fill = UserDefaults.standard.object(forKey: "fill") as? Bool ?? true
     var wide = false
+    private var checking = false
     @Published var actions = Actions()
     @Published var shelf: Shelf?
     private var report: [String: Any] = [:]
@@ -197,8 +204,14 @@ final class Engine: ObservableObject {
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
         if args.bool(forKey: "frame") { // layout check: a solid block stands in for the picture
-            player.web.loadHTMLString("<video style='background:#0c6'></video>", baseURL: URL(string: "https://m.youtube.com/watch"))
-            Task { try? await Task.sleep(for: .seconds(3)); blocked = nil; turn(true) }
+            checking = true
+            Task {
+                try? await Task.sleep(for: .seconds(6))
+                player.run("(() => { const s = document.createElement('style'); s.textContent = 'video{background:#0c6!important;object-position:9999px 0!important;object-fit:none!important}'; document.documentElement.append(s) })()")
+                if args.bool(forKey: "unfixed") { player.run("document.querySelectorAll('[data-up]').forEach(e => { delete e.dataset.up })") }
+                blocked = nil
+                if args.bool(forKey: "sideways") { turn(true) }
+            }
         }
     }
 
@@ -239,6 +252,11 @@ final class Engine: ObservableObject {
     func setSpeed(_ s: Double) { speed = s; player.run("window.__setSpeed && window.__setSpeed(\(s))") }
     /// Full screen fills the whole display; upright always shows the whole picture.
     func applyFit() { player.run("document.documentElement.style.setProperty('--fit', '\(wide && fill ? "cover" : "contain")')") }
+    @Published var captions = UserDefaults.standard.bool(forKey: "captions")
+    func setCaptions(_ on: Bool) {
+        captions = on; UserDefaults.standard.set(on, forKey: "captions")
+        player.run("window.__captions && window.__captions(\(on))")
+    }
     func toggleFill() { fill.toggle(); UserDefaults.standard.set(fill, forKey: "fill"); applyFit() }
     func turn(_ landscape: Bool) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -267,10 +285,10 @@ final class Engine: ObservableObject {
     private func heard(_ m: [String: Any]) {
         guard current != nil else { return }
         if let p = m["playing"] as? Bool, p != playing { playing = p }
-        if m["qualities"] != nil { applyFit() }
+        if m["qualities"] != nil { applyFit(); if captions { setCaptions(true) } }
         if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t; if t > 0, blocked != nil { blocked = nil } }
         if let d = (m["duration"] as? NSNumber)?.doubleValue, d != clock.duration { clock.duration = d }
-        if let b = m["blocked"] as? String { blocked = b; playing = false }
+        if let b = m["blocked"] as? String, !checking { blocked = b; playing = false }
         if let n = m["now"] as? [String: Any], let v = Video(n) {
             if v.id != current?.id { current = v }
             else if v.title != current?.title || v.channel != current?.channel || v.channelId != current?.channelId {

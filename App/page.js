@@ -131,6 +131,22 @@
     document.addEventListener('timeupdate', () => tell(false), true);
     // The delay tells a pause caused by locking the phone from one the user made.
     document.addEventListener('pause', () => setTimeout(() => tell(true), 700), true);
+    // Everything around the video is flattened, or YouTube's page crops the picture to its own layout.
+    const flatten = () => {
+      const v = video(); if (!v || v.parentElement?.dataset.up === '1') return;
+      document.querySelectorAll('[data-up]').forEach(e => delete e.dataset.up);
+      for (let e = v.parentElement; e; e = e.parentElement) e.dataset.up = '1';
+    };
+    const cover = () => { // without this the page keeps clear of the notch
+      const m = document.querySelector('meta[name=viewport]');
+      if (m && !/viewport-fit=cover/.test(m.content)) m.content += ',viewport-fit=cover';
+    };
+    new MutationObserver(() => { flatten(); cover(); }).observe(document, { childList: true, subtree: true });
+    window.__captions = want => {
+      document.documentElement.classList.toggle('cc', want);
+      const m = mp(); if (want && m?.isSubtitlesOn?.() === false) (m.toggleSubtitlesOn || m.toggleSubtitles)?.call(m);
+    };
+
     // YouTube starts videos muted when no finger pressed play. This app has no mute button, so muted is always wrong.
     const mp = () => document.querySelector('#movie_player');
     const unmute = () => { const v = video(), m = mp(); if (!v || !v.currentSrc) return; if (m?.isMuted?.()) m.unMute(); if (v.muted) v.muted = false; if ((m?.getVolume?.() ?? 100) < 100) m.setVolume(100); };
@@ -223,7 +239,7 @@
     if (isShort(e.target.closest?.('a')?.getAttribute('href'))) { e.preventDefault(); e.stopImmediatePropagation(); }
   }, true);
   const style = document.createElement('style');
-  style.textContent = 'ytm-reel-shelf-renderer,ytm-shorts-lockup-view-model,ytm-ad-slot-renderer,ytm-promoted-video-renderer,ytm-pivot-bar-item-renderer:has(.pivot-shorts){display:none!important}' + (role === 'player' ? 'html,body{background:#000!important;overflow:hidden!important}body *{visibility:hidden!important}video{visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:var(--fit,contain)!important;transform:none!important}.caption-window,.caption-window *{visibility:visible!important}' : '');
+  style.textContent = 'ytm-reel-shelf-renderer,ytm-shorts-lockup-view-model,ytm-ad-slot-renderer,ytm-promoted-video-renderer,ytm-pivot-bar-item-renderer:has(.pivot-shorts){display:none!important}' + (role === 'player' ? 'html,body{background:#000!important;overflow:hidden!important}body *{visibility:hidden!important}video{visibility:visible!important;position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:var(--fit,contain)!important;transform:none!important}[data-up]{position:static!important;overflow:visible!important;clip:auto!important;clip-path:none!important;transform:none!important;translate:none!important;scale:none!important;contain:none!important;container-type:normal!important;content-visibility:visible!important;filter:none!important;backdrop-filter:none!important;perspective:none!important;will-change:auto!important;mask:none!important;opacity:1!important;display:block!important}[data-up]>:not([data-up]):not(video):not(.ytp-caption-window-container){opacity:0!important}.ytp-caption-window-container{position:fixed!important;inset:0!important}html:not(.cc) .ytp-caption-window-container{display:none!important}html.cc .caption-window,html.cc .caption-window *{visibility:visible!important}' : '');
   const addStyle = () => document.documentElement && (document.documentElement.append(style), true);
   if (!addStyle()) new MutationObserver((_, o) => { if (addStyle()) o.disconnect(); }).observe(document, { childList: true });
 })();

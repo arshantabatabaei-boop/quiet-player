@@ -45,6 +45,10 @@ jobs:
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -search lofi -video aqz-KE-bpKQ -mini YES; sleep 20; xcrun simctl io $ID screenshot mini.png
           xcrun simctl terminate $ID local.player.app
-          xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES; sleep 9; xcrun simctl io $ID screenshot wide.png
+          xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES; sleep 14; xcrun simctl io $ID screenshot tall.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES -unfixed YES; sleep 14; xcrun simctl io $ID screenshot unfixed.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES -sideways YES; sleep 14; xcrun simctl io $ID screenshot wide.png
       - uses: actions/upload-artifact@v4
         with: { name: shots, path: '*.png' }
