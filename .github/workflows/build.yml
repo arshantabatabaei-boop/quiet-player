@@ -35,11 +35,12 @@ jobs:
           xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
           xcrun simctl bootstatus $ID
           xcrun simctl install $ID build/Build/Products/Debug-iphonesimulator/Player.app
-          xcrun simctl launch $ID local.player.app
-          sleep 25
-          xcrun simctl io $ID screenshot app.png
+          xcrun simctl launch $ID local.player.app; sleep 15; xcrun simctl io $ID screenshot home.png
           xcrun simctl terminate $ID local.player.app
-          sleep 3
-          xcrun simctl io $ID screenshot home.png
+          xcrun simctl launch $ID local.player.app -search lofi; sleep 15; xcrun simctl io $ID screenshot search.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -search lofi -video aqz-KE-bpKQ; sleep 20; xcrun simctl io $ID screenshot player.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -search lofi -video aqz-KE-bpKQ -mini YES; sleep 20; xcrun simctl io $ID screenshot mini.png
       - uses: actions/upload-artifact@v4
         with: { name: shots, path: '*.png' }

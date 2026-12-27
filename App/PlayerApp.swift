@@ -4,24 +4,21 @@ import AVFoundation
 @main
 struct PlayerApp: App {
     @Environment(\.scenePhase) private var phase
-    @StateObject private var page = PageModel()
+    @StateObject private var engine = Engine()
 
     init() {
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("Audio session failed: \(error)")
-        }
+        } catch { print("Audio session failed: \(error)") }
     }
 
     var body: some Scene {
         WindowGroup {
-            TestScreen(page: page)
+            RootView(engine: engine)
                 .preferredColorScheme(.dark)
-                .onChange(of: phase) { _, new in
-                    if new == .background { page.keepPlaying() }
-                }
+                .tint(.white)
+                .onChange(of: phase) { _, new in if new == .background { engine.wentToBackground() } }
         }
     }
 }
