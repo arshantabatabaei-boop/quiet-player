@@ -30,7 +30,7 @@ jobs:
       - run: brew install xcodegen && xcodegen generate
       - run: |
           set -eo pipefail
-          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone')][-1])")
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone') and 'Pro' in d['name']][-1])")
           xcrun simctl boot $ID
           xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
           xcrun simctl bootstatus $ID

@@ -6,8 +6,9 @@ struct TestScreen: View {
 
     var body: some View {
         ZStack {
-            Color(red: 0.06, green: 0.06, blue: 0.06)
-            WebView(view: page.web)
+            Color(red: 0.06, green: 0.06, blue: 0.06).ignoresSafeArea()
+            // Below the clock, but running under the home indicator.
+            WebView(view: page.web).ignoresSafeArea(edges: .bottom)
             if let problem = page.problem {
                 VStack(spacing: 16) {
                     Text(problem).multilineTextAlignment(.center)
@@ -18,7 +19,6 @@ struct TestScreen: View {
                 .background(Color(red: 0.06, green: 0.06, blue: 0.06))
             }
         }
-        .ignoresSafeArea()
     }
 }
 
