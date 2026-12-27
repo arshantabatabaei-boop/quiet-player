@@ -35,7 +35,7 @@
   // Role is set by the app: home and search feed the native lists, player shows only the picture, account is a normal page.
   const role = window.__role || 'account';
   const send = m => window.webkit?.messageHandlers?.player?.postMessage(m);
-  const text = t => t?.simpleText || t?.content || (t?.runs || []).map(r => r.text).join('') || '';
+  const text = t => typeof t === 'string' ? t : t?.simpleText || t?.content || (t?.runs || []).map(r => r.text).join('') || '';
   const dig = (o, key) => { // first value stored under key, however deep
     const q = [o];
     while (q.length) { const x = q.shift(); if (!x || typeof x !== 'object') continue; if (x[key] !== undefined) return x[key]; q.push(...Object.values(x)); }

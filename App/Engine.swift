@@ -1,7 +1,7 @@
 import SwiftUI
 import WebKit
 
-struct Video: Identifiable, Equatable {
+struct Video: Identifiable, Equatable, Codable {
     let id: String
     var title: String, channel: String
     var info = "", length = "", avatar = ""
@@ -115,14 +115,23 @@ final class Feed: ObservableObject {
     private var expects = ""
     private var ask: Task<Void, Never>?
     @Published private(set) var asking = false
+    private var path = "", query: [String: String] = [:]
+    private var fresh = false // false while the list on screen is still last time's
+    private var began = Date.distantPast
+    private(set) var retries = 0
+    private let memory: URL? // home remembers its list, so the app opens with videos instead of a spinner
 
     init(role: String) {
         page = Page(role: role)
+        memory = role == "home" ? URL.cachesDirectory.appending(path: "home.json") : nil
         page.onFailure = { [weak self] in self?.problem = $0; self?.loading = false }
+        if let memory, let d = try? Data(contentsOf: memory), let old = try? JSONDecoder().decode([Video].self, from: d) { videos = old }
     }
 
     func load(_ path: String, _ query: [String: String] = [:], expecting: String? = nil) {
-        videos = []; known = []; problem = nil; loading = true
+        if memory == nil { videos = [] }
+        self.path = path; self.query = query
+        known = []; problem = nil; loading = true; fresh = false; retries = 0; began = Date()
         expects = expecting ?? query["list"].map { "list=" + $0 } ?? path
         attempt += 1
         let mine = attempt
@@ -130,15 +139,30 @@ final class Feed: ObservableObject {
         ask?.cancel(); asking = false
         Task {
             try? await Task.sleep(for: .seconds(4))
-            if mine == attempt, videos.count < 12 { more() }
-            try? await Task.sleep(for: .seconds(12))
+            if mine == attempt, fresh, videos.count < 12 { more() }
+            // YouTube's page sometimes hangs. Ask again instead of waiting for someone to reopen the app.
+            try? await Task.sleep(for: .seconds(3))
+            if mine == attempt, !fresh, page.web.estimatedProgress < 0.5 { again() }
+            try? await Task.sleep(for: .seconds(8))
+            if mine == attempt, !fresh { again() }
+            try? await Task.sleep(for: .seconds(15))
             if mine == attempt { loading = false }
         }
+    }
+    private func again() { retries += 1; problem = nil; loading = true; page.open(path, query) }
+    /// Back in the app and the list never arrived: start over at once.
+    func wake() { if !path.isEmpty, !fresh, Date().timeIntervalSince(began) > 5 { load(path, query, expecting: expects) } }
+    func forget() { videos = []; known = []; if let memory { try? FileManager.default.removeItem(at: memory) } }
+    func remember() {
+        guard let memory, fresh, !videos.isEmpty else { return }
+        try? JSONEncoder().encode(Array(videos.prefix(40))).write(to: memory, options: .atomic)
     }
     func add(_ raw: Any?, page from: Any?) {
         // Ignore a late answer from the list that was open before.
         guard let from = from as? String, expects == "/" ? from.hasPrefix("/?") || from == "/" : from.contains(expects) else { return }
         let all = (raw as? [[String: Any]] ?? []).compactMap(Video.init)
+        guard !all.isEmpty else { return }
+        if !fresh { fresh = true; videos = []; known = [] } // the new list takes over from last time's
         videos.fillGaps(from: all)
         let new = all.filter { known.insert($0.id).inserted }
         if !new.isEmpty { videos += new; loading = false; problem = nil }
@@ -225,7 +249,7 @@ final class Engine: ObservableObject {
             if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
             if let n = m["name"] as? String, !n.isEmpty { self?.name = n; self?.handle = m["handle"] as? String ?? "" }
             if let c = m["accountCheck"] as? String { self?.report["account"] = c; self?.saveReport() }
-            if let self, self.report["feedSeconds"] == nil, !self.home.videos.isEmpty { self.report["feedSeconds"] = Date().timeIntervalSince(self.launched); self.report["version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"]; self.saveReport() }
+            if let self, self.report["feedSeconds"] == nil, m["videos"] != nil { self.report["feedRetries"] = self.home.retries; self.home.remember(); self.report["feedSeconds"] = Date().timeIntervalSince(self.launched); self.report["version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"]; self.saveReport() }
             self?.note("home", m, self?.home)
         }
         search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
@@ -257,7 +281,7 @@ final class Engine: ObservableObject {
     func show(_ s: Shelf) { shelf = s; library.load(s.path, s.query) }
 
     func signOut() {
-        close(); unfinished.clear(); stats.clear(); shelf = nil; face = ""; name = ""; handle = ""
+        close(); unfinished.clear(); stats.clear(); home.forget(); shelf = nil; face = ""; name = ""; handle = ""
         let store = WKWebsiteDataStore.default()
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in self?.signedIn = false; self?.home.load("/") }
@@ -359,7 +383,8 @@ final class Engine: ObservableObject {
         player.run("(v => { if (v) v.currentTime = \(clock.time) })(document.querySelector('video'))")
     }
     func pictureInPicture() { player.run("document.querySelector('video')?.webkitSetPresentationMode?.('picture-in-picture')") }
-    func wentToBackground() { stats.save(); if playing { player.run("window.__resume && window.__resume()") } }
+    func cameBack() { home.wake() }
+    func wentToBackground() { stats.save(); home.remember(); if playing { player.run("window.__resume && window.__resume()") } }
 
     private func heard(_ m: [String: Any]) {
         guard current != nil else { return }

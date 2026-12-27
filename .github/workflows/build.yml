@@ -4,8 +4,8 @@ permissions:
   contents: read
 jobs:
   ipa:
-    runs-on: macos-15
-    timeout-minutes: 20
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && xcodegen generate
@@ -24,20 +24,14 @@ jobs:
           zip -qry Player-noshare.ipa Payload
       - uses: actions/upload-artifact@v4
         with: { name: Player, path: '*.ipa' }
-  shot:
-    if: contains(github.event.head_commit.message, '[shot]')
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
-      - run: |
+      - if: contains(github.event.head_commit.message, '[shot]')
+        run: |
           set -eo pipefail
           ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if d['name'].startswith('iPhone') and 'Pro' in d['name']][-1])")
           xcrun simctl boot $ID
-          xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
+          xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build | tail -20
           xcrun simctl bootstatus $ID
-          xcrun simctl install $ID build/Build/Products/Debug-iphonesimulator/Player.app
+          xcrun simctl install $ID build-sim/Build/Products/Debug-iphonesimulator/Player.app
           xcrun simctl launch $ID local.player.app -halfway YES; sleep 15; xcrun simctl io $ID screenshot home.png
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -tab 2; sleep 8; xcrun simctl io $ID screenshot you.png
@@ -57,5 +51,6 @@ jobs:
           xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES -unfixed YES; sleep 14; xcrun simctl io $ID screenshot unfixed.png
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -frame YES -sideways YES; sleep 14; xcrun simctl io $ID screenshot wide.png
-      - uses: actions/upload-artifact@v4
+      - if: contains(github.event.head_commit.message, '[shot]')
+        uses: actions/upload-artifact@v4
         with: { name: shots, path: '*.png' }
