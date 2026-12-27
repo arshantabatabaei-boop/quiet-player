@@ -16,6 +16,7 @@ struct PlayerApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(engine: engine)
+                .environment(\.engine, engine)
                 .preferredColorScheme(.dark)
                 .tint(.white)
                 .onOpenURL { engine.open($0) }

@@ -62,7 +62,8 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         c.allowsInlineMediaPlayback = true
         c.allowsPictureInPictureMediaPlayback = true
         c.mediaTypesRequiringUserActionForPlayback = []
-        let source = Bundle.main.url(forResource: "page", withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        // api.js goes first: it needs the page's untouched JSON reader.
+        let source = (role == "home" ? ["api", "page"] : ["page"]).map { Bundle.main.url(forResource: $0, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "" }.joined(separator: "\n")
         c.userContentController.addUserScript(WKUserScript(source: "window.__role='\(role)';\n" + source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let frame = CGRect(x: 0, y: 0, width: 390, height: 780)
         web = role == "player" ? EdgeWebView(frame: frame, configuration: c) : WKWebView(frame: frame, configuration: c)
@@ -208,7 +209,21 @@ final class Clock: ObservableObject {
 @MainActor
 final class Engine: ObservableObject {
     let clock = Clock()
-    let home = Feed(role: "home"), search = Feed(role: "search"), library = Feed(role: "library"), channel = Feed(role: "channel")
+    let home = Feed(role: "home"), library = Feed(role: "library")
+    let tube: Tube, results: Listing
+    let blocker = Blocker()
+    @Published var queue: [Video] = []
+    @Published var saving: Video?
+    @Published var channelShown: ChannelRef?
+    @Published var watch = WatchInfo()
+    @Published var filters = SearchFilters()
+    @Published var said: String? // a short line over the picture, such as "Skipped sponsor"
+    @Published var skipSponsors = UserDefaults.standard.object(forKey: "skipSponsors") as? Bool ?? true { didSet { UserDefaults.standard.set(skipSponsors, forKey: "skipSponsors") } }
+    /// Minutes chosen for the sleep timer: 0 is off, -1 is the end of this video.
+    @Published private(set) var sleep = 0
+    private var sleepAt: Date?
+    private var sponsors: [ClosedRange<Double>] = [], skipped = Set<Double>()
+    private var quiet: Task<Void, Never>?
     @Published var face = ""
     @Published var name = ""
     @Published var handle = ""
@@ -227,7 +242,7 @@ final class Engine: ObservableObject {
     private var starts: [Double] = []
     let player = Page(role: "player")
     @Published var signedIn: Bool?
-    @Published var current: Video? { didSet { if current?.id != oldValue?.id { countDislikes() } } }
+    @Published var current: Video? { didSet { if current?.id != oldValue?.id { countDislikes(); lookUp() } } }
     /// An estimate from Return YouTube Dislike, since YouTube hides the real number.
     @Published var dislikes: Int?
     let unfinished = Unfinished()
@@ -243,6 +258,7 @@ final class Engine: ObservableObject {
     private var relatedPage = ""
 
     init() {
+        tube = Tube(home.page.web); results = Listing(tube)
         home.page.onMessage = { [weak self] m in
             self?.home.add(m["videos"], page: m["page"])
             if let s = m["signedIn"] as? Bool { self?.signedIn = s }
@@ -252,8 +268,6 @@ final class Engine: ObservableObject {
             if let self, self.report["feedSeconds"] == nil, m["videos"] != nil { self.report["feedRetries"] = self.home.retries; self.home.remember(); self.report["feedSeconds"] = Date().timeIntervalSince(self.launched); self.report["version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"]; self.saveReport() }
             self?.note("home", m, self?.home)
         }
-        search.page.onMessage = { [weak self] in self?.search.add($0["videos"], page: $0["page"]) }
-        channel.page.onMessage = { [weak self] in self?.channel.add($0["videos"], page: $0["page"]) }
         library.page.onMessage = { [weak self] in
             self?.library.add($0["videos"], page: $0["page"])
             self?.note("library", $0, self?.library)
@@ -299,7 +313,42 @@ final class Engine: ObservableObject {
         try? data.write(to: URL.documentsDirectory.appending(path: "report.json"))
     }
 
-    func find(_ q: String) { search.load("/results", ["search_query": q]) }
+    private(set) var searched = ""
+    func find(_ q: String) {
+        searched = q
+        if case .video(let id, let at)? = Link(q) { play(Video(id: id, title: "", channel: ""), at: at); return } // a pasted link just plays
+        results.open("search", ["query": q, "params": filters.code])
+    }
+    func enqueue(_ v: Video, first: Bool) {
+        if current == nil { play(v); return }
+        queue.removeAll { $0.id == v.id }
+        if first { queue.insert(v, at: 0) } else { queue.append(v) }
+        say(first ? "Plays next" : "Added to queue")
+    }
+    func playAll(_ all: [Video]) { guard let v = all.first else { return }; play(v); queue = Array(all.dropFirst()) }
+    func playNext() { if !queue.isEmpty { play(queue.removeFirst()) } }
+    func say(_ t: String) {
+        quiet?.cancel(); said = t
+        quiet = Task { try? await Task.sleep(for: .seconds(1.6)); if !Task.isCancelled { said = nil } }
+    }
+    func setSleep(_ minutes: Int) { sleep = minutes; sleepAt = minutes > 0 ? Date().addingTimeInterval(Double(minutes) * 60) : nil }
+    private func dozeOff() { setSleep(0); playing = false; player.run("document.querySelector('video')?.pause()") }
+    /// Chapters, comments and sponsor times for the open video.
+    private func lookUp() {
+        watch = WatchInfo(); sponsors = []; skipped = []
+        guard let id = current?.id else { return }
+        Task { if let w: WatchInfo = try? await tube.ask("watch", ["id": id]), current?.id == id { watch = w } }
+        Task { let s = await Tube.sponsors(id); if current?.id == id { sponsors = s } }
+    }
+    func openChannel(_ v: Video) { if !v.channelId.isEmpty { channelShown = ChannelRef(id: v.channelId, name: v.channel) } }
+    /// False when YouTube refused.
+    func subscribe(_ id: String, _ on: Bool) async -> Bool {
+        do { try await tube.run("subscribe", ["id": id, "on": on]) } catch { linkProblem = error.localizedDescription; return false }
+        if id == current?.channelId { actions.subscribed = on; player.run("window.__subscribed && window.__subscribed(\(on))") }
+        return true
+    }
+    /// Twice the speed while a finger rests on the picture.
+    func rush(_ on: Bool) { player.run("window.__setSpeed && window.__setSpeed(\(on ? 2 : speed))"); quiet?.cancel(); said = on ? "2× speed" : nil }
 
     func play(_ v: Video) { play(v, at: nil) }
     func play(_ v: Video, at: Double?) {
@@ -367,11 +416,10 @@ final class Engine: ObservableObject {
     }
     func press(_ what: String) { player.run("window.__press && window.__press('\(what)')") }
     func openChannel() {
-        guard let id = current?.channelId, !id.isEmpty else { return }
-        channel.load("/channel/\(id)/videos", expecting: "/videos")
+        if let v = current { openChannel(v) }
     }
     func close() {
-        current = nil; related = []; playing = false; limitHit = false
+        current = nil; related = []; playing = false; limitHit = false; queue = []; setSleep(0)
         player.web.load(URLRequest(url: URL(string: "about:blank")!))
     }
     func toggle() {
@@ -397,6 +445,14 @@ final class Engine: ObservableObject {
         // The id check drops late ticks from the video that was open before.
         if let id = m["id"] as? String, let v = current, id == v.id, clock.duration > 0 {
             if let from = startAt { startAt = nil; if clock.time < from - 3, from < clock.duration { seek(from) } }
+            if m["ended"] as? Bool == true {
+                unfinished.remove(id)
+                if sleep == -1 { dozeOff() } else if !queue.isEmpty { playNext(); return }
+            }
+            if let s = sleepAt, Date() >= s { dozeOff() }
+            if skipSponsors, playing, let part = sponsors.first(where: { $0.lowerBound <= clock.time && clock.time < $0.upperBound - 1 }), skipped.insert(part.lowerBound).inserted { // once each, so you can go back and watch it
+                seek(min(part.upperBound, clock.duration)); say("Skipped sponsor")
+            }
             stats.tick(channel: v.channel, playing: playing)
             if playing, stats.over() { limitHit = true; playing = false; player.run("document.querySelector('video')?.pause()") }
             unfinished.note(id: id, title: v.title, channel: v.channel, time: clock.time, duration: clock.duration)
@@ -427,5 +483,20 @@ final class Engine: ObservableObject {
             related.fillGaps(from: all)
             related += all.filter { seen.insert($0.id).inserted }
         }
+    }
+}
+
+struct SearchFilters: Equatable {
+    enum Kind: Int, CaseIterable { case videos = 1, channels = 2, playlists = 3; var name: String { ["Videos", "Channels", "Playlists"][rawValue - 1] } }
+    enum Length: Int, CaseIterable { case any = 0, short = 4, medium = 5, long = 2; var name: String { switch self { case .any: "Any length"; case .short: "Under 3 min"; case .medium: "3 to 20 min"; case .long: "Over 20 min" } } }
+    enum When: Int, CaseIterable { case any = 0, today = 2, week = 3, month = 4, year = 5; var name: String { switch self { case .any: "Any time"; case .today: "Today"; case .week: "This week"; case .month: "This month"; case .year: "This year" } } }
+    var kind = Kind.videos, length = Length.any, when = When.any, popular = false
+    /// YouTube's own filter code: a tiny protobuf, field 1 is the order and field 2 holds the filters.
+    var code: String {
+        var inner: [UInt8] = []
+        if when != .any, kind == .videos { inner += [0x08, UInt8(when.rawValue)] }
+        inner += [0x10, UInt8(kind.rawValue)]
+        if length != .any, kind == .videos { inner += [0x18, UInt8(length.rawValue)] }
+        return Data((popular ? [0x08, 0x03] : []) + [0x12, UInt8(inner.count)] + inner).base64EncodedString()
     }
 }

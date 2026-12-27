@@ -88,10 +88,11 @@ struct VideoList: View {
     let play: (Video) -> Void
     var more: () -> Void = {}
     var feed: Feed?
+    @ObservedObject var blocker: Blocker
     var body: some View {
         LazyVStack(spacing: 24) {
-            ForEach(videos) { v in
-                Button { play(v) } label: { VideoCard(video: v) }.buttonStyle(Pressable())
+            ForEach(videos.filter { !blocker.hides(title: $0.title, channel: $0.channel) }) { v in
+                Button { play(v) } label: { VideoCard(video: v) }.buttonStyle(Pressable()).videoMenu(v)
                     .onAppear { if v.id == videos.suffix(4).first?.id { more() } }
             }
             if let feed, !videos.isEmpty { MoreRow(feed: feed) } // lazy, so it only runs when you reach the end
@@ -131,7 +132,7 @@ struct HomeScreen: View {
             }
             .padding(.horizontal, 14)
             ContinueRow(unfinished: engine.unfinished, play: engine.play)
-            VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed)
+            VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed, blocker: engine.blocker)
             if feed.videos.isEmpty {
                 if let p = feed.problem { Notice(title: "Couldn’t load your feed", detail: p, button: "Try again") { feed.load("/") } }
                 else if engine.signedIn == false { Notice(title: "Sign in to see your feed", detail: "Your YouTube recommendations show up here.", button: "Sign in", action: signIn) }
@@ -203,6 +204,8 @@ struct YouScreen: View {
     @ObservedObject var feed: Feed
     let signIn: () -> Void
     @State private var leaving = false
+    @State private var playlists = false
+    @State private var hidden = false
     @State private var stats = UserDefaults.standard.bool(forKey: "stats") // set only for screenshots
     var body: some View {
         ScrollView {
@@ -213,6 +216,7 @@ struct YouScreen: View {
                     if !engine.handle.isEmpty { Text(engine.handle).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                Button { hidden = true } label: { Image(systemName: "hand.raised.fill").frame(width: 40, height: 44) }.foregroundStyle(.secondary).accessibilityLabel("Hidden videos")
                 Button { stats = true } label: { Image(systemName: "chart.bar.fill").frame(width: 44, height: 44) }.foregroundStyle(.secondary).accessibilityLabel("Watch time")
                 if engine.signedIn == true { Button("Sign out") { leaving = true }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44) }
             }
@@ -220,6 +224,7 @@ struct YouScreen: View {
             if engine.signedIn == true {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
+                        Pill(title: "Playlists") { playlists = true }
                         ForEach(Shelf.allCases) { s in
                             Button { engine.show(s) } label: {
                                 Text(s.rawValue).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
@@ -232,7 +237,7 @@ struct YouScreen: View {
                     .padding(.horizontal, 14)
                 }
                 .scrollIndicators(.hidden).padding(.bottom, 10)
-                VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed)
+                VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed, blocker: engine.blocker)
                 if feed.videos.isEmpty {
                     if let p = feed.problem { Notice(title: "Couldn’t load this", detail: p) }
                     else if feed.loading { ProgressView().padding(.top, 100) }
@@ -244,6 +249,8 @@ struct YouScreen: View {
         }
         .scrollIndicators(.hidden)
         .task(id: engine.signedIn) { if engine.signedIn == true, engine.shelf == nil { engine.show(.subscriptions) } }
+        .sheet(isPresented: $playlists) { PlaylistsSheet(engine: engine) }
+        .sheet(isPresented: $hidden) { HiddenSheet(blocker: engine.blocker) }
         .sheet(isPresented: $stats) { StatsSheet(stats: engine.stats) }
         .confirmationDialog("Sign out of YouTube in this app?", isPresented: $leaving, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { engine.signOut() }
@@ -253,14 +260,15 @@ struct YouScreen: View {
 
 struct SearchScreen: View {
     @ObservedObject var engine: Engine
-    @ObservedObject var feed: Feed
+    @ObservedObject var list: Listing
     @State private var words = UserDefaults.standard.string(forKey: "search") ?? ""
+    @State private var opened: PlaylistRef?
     @FocusState private var typing: Bool
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search YouTube", text: $words).focused($typing).submitLabel(.search).autocorrectionDisabled()
+                TextField("Search or paste a link", text: $words).focused($typing).submitLabel(.search).autocorrectionDisabled()
                     .onSubmit { let q = words.trimmingCharacters(in: .whitespaces); if !q.isEmpty { engine.find(q) } }
                 if !words.isEmpty {
                     Button { words = ""; typing = true } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("Clear")
@@ -269,14 +277,48 @@ struct SearchScreen: View {
             .padding(.horizontal, 14).frame(height: 46)
             .background(Look.raised, in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 14).padding(.vertical, 8)
-            ScrollView {
-                VideoList(videos: feed.videos, play: { typing = false; engine.play($0) }, more: feed.more, feed: feed).padding(.top, 8)
-                if feed.videos.isEmpty {
-                    if let p = feed.problem { Notice(title: "Search didn’t work", detail: p) }
-                    else if feed.loading { ProgressView().padding(.top, 120) }
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    menu(SearchFilters.Kind.allCases, \.kind, \.name, usual: .videos)
+                    if engine.filters.kind == .videos {
+                        menu(SearchFilters.Length.allCases, \.length, \.name, usual: .any)
+                        menu(SearchFilters.When.allCases, \.when, \.name, usual: .any)
+                    }
+                    Pill(title: "Most popular", on: engine.filters.popular) { engine.filters.popular.toggle() }
                 }
+                .padding(.horizontal, 14)
+            }
+            .scrollIndicators(.hidden).padding(.bottom, 8)
+            ScrollView {
+                ForEach(engine.filters.kind == .channels ? list.channels : []) { c in
+                    Button { typing = false; engine.channelShown = c } label: {
+                        HStack(spacing: 12) {
+                            Picture(urls: [c.avatar]).frame(width: 52, height: 52).clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 2) { Text(c.name).font(.subheadline.weight(.semibold)); Text(c.facts).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 6).contentShape(Rectangle())
+                    }
+                    .buttonStyle(Pressable())
+                }
+                PlaylistRows(lists: engine.filters.kind == .playlists ? list.lists : []) { opened = $0 }
+                if engine.filters.kind == .videos, !engine.searched.isEmpty { ListingView(list: list, blocker: engine.blocker, play: { typing = false; engine.play($0) }, empty: "No videos found").padding(.top, 8) }
+                else if list.loading { ProgressView().padding(.top, 120) }
+                else if let p = list.problem { Notice(title: "Search didn’t work", detail: p) }
             }
             .scrollIndicators(.hidden).scrollDismissesKeyboard(.immediately)
+        }
+        .onChange(of: engine.filters) { _, _ in if !engine.searched.isEmpty { engine.find(engine.searched) } }
+        .sheet(item: $opened) { p in NavigationStack { PlaylistScreen(engine: engine, list: p) { opened = nil }.toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { opened = nil } } } } }
+    }
+    private func menu<T: Hashable>(_ all: [T], _ key: WritableKeyPath<SearchFilters, T>, _ name: KeyPath<T, String>, usual: T) -> some View {
+        let now = engine.filters[keyPath: key]
+        return Menu {
+            Picker("", selection: Binding(get: { now }, set: { engine.filters[keyPath: key] = $0 })) { ForEach(all, id: \.self) { Text($0[keyPath: name]).tag($0) } }
+        } label: {
+            HStack(spacing: 5) { Text(now[keyPath: name]); Image(systemName: "chevron.down").font(.caption2.weight(.bold)) }
+                .font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36)
+                .foregroundStyle(now == usual ? .white : .black).background(now == usual ? Look.raised : .white, in: Capsule())
         }
     }
 }

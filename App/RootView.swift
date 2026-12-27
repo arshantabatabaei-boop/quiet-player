@@ -1,4 +1,6 @@
 import SwiftUI
+import MediaPlayer
+import AVFoundation
 
 struct RootView: View {
     @ObservedObject var engine: Engine
@@ -12,13 +14,11 @@ struct RootView: View {
             let bar = 50 + i.bottom
             ZStack(alignment: .topLeading) {
                 WebView(view: engine.home.page.web).accessibilityHidden(true)
-                WebView(view: engine.search.page.web).accessibilityHidden(true)
                 WebView(view: engine.library.page.web).accessibilityHidden(true)
-                WebView(view: engine.channel.page.web).accessibilityHidden(true)
                 Look.back
                 ZStack {
                     HomeScreen(engine: engine, feed: engine.home, account: { tab = 2 }, signIn: { account = true }).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
-                    SearchScreen(engine: engine, feed: engine.search).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
+                    SearchScreen(engine: engine, list: engine.results).opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1)
                     if tab == 2 { YouScreen(engine: engine, feed: engine.library) { account = true } }
                 }
                 .padding(.top, i.top)
@@ -36,6 +36,8 @@ struct RootView: View {
             .ignoresSafeArea()
         }
         .ignoresSafeArea(.keyboard)
+        .sheet(item: $engine.channelShown) { ChannelScreen(engine: engine, ref: $0) }
+        .sheet(item: $engine.saving) { SaveSheet(engine: engine, video: $0) }
         .sheet(isPresented: $account, onDismiss: { engine.home.load("/") }) { AccountSheet() }
     }
 
@@ -74,7 +76,11 @@ struct PlayerView: View {
     @State private var drag: CGFloat = 0
     @State private var controls = true
     @State private var settings = UserDefaults.standard.bool(forKey: "settings") // set only for screenshots
-    @State private var channel = false
+    @State private var comments = false
+    @State private var chapters = false
+    @State private var queue = false
+    @GestureState private var holding = false
+    @State private var slideFrom: Double?
     @State private var scrub: Double?
     @State private var hide: Task<Void, Never>?
 
@@ -89,7 +95,7 @@ struct PlayerView: View {
         ZStack(alignment: .topLeading) {
             (wide ? Color.black : Look.back).opacity(p < 1 ? Double(1 - p) : 0).allowsHitTesting(p < 0.5)
             if !wide {
-                Details(engine: engine, video: engine.current, related: engine.related, openChannel: { engine.openChannel(); channel = true }, play: engine.play) { engine.player.run("window.__more && window.__more()") }
+                Details(engine: engine, video: engine.current, related: engine.related, info: engine.watch, blocker: engine.blocker, openChannel: { engine.openChannel() }, openComments: { comments = true }, openChapters: { chapters = true }, play: engine.play) { engine.player.run("window.__more && window.__more()") }
                     .equatable().padding(.bottom, insets.bottom)
                     .frame(width: size.width, height: max(0, size.height - insets.top - full.height))
                     .offset(y: y + full.height * scale).opacity(Double(max(0, 1 - p * 2.5))).allowsHitTesting(p == 0)
@@ -100,8 +106,17 @@ struct PlayerView: View {
                 .frame(width: full.width, height: full.height).background(.black)
                 .overlay { if p == 0 { overlay(wide: wide) } }
                 .contentShape(Rectangle())
+                .overlay(alignment: .top) { if let t = engine.said, p == 0 { Text(t).font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.7), in: Capsule()).padding(.top, 14).transition(.opacity).allowsHitTesting(false) } }
+                .animation(.easeOut(duration: 0.15), value: engine.said)
+                .onTapGesture(count: 2) { at in
+                    if engine.mini { settle(mini: false); return }
+                    let back = at.x < full.width / 2
+                    engine.seek(engine.clock.time + (back ? -10 : 10)); engine.say(back ? "− 10 seconds" : "+ 10 seconds")
+                    UISelectionFeedbackGenerator().selectionChanged()
+                }
                 .onTapGesture { if engine.mini { settle(mini: false) } else { show(!controls) } }
                 .gesture(swipe(travel, wide: wide))
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).sequenced(before: DragGesture(minimumDistance: 0)).updating($holding) { v, on, _ in if case .second(true, _) = v { on = true } })
                 .scaleEffect(scale, anchor: .topLeading)
                 .offset(y: y)
         }
@@ -112,13 +127,27 @@ struct PlayerView: View {
         .onChange(of: wide, initial: true) { _, now in engine.wide = now; engine.applyFit() }
         .onChange(of: engine.current?.id) { _, _ in show(true) }
         .sheet(isPresented: $settings) { SettingsSheet(engine: engine) }
-        .sheet(isPresented: $channel) { ChannelSheet(engine: engine, feed: engine.channel) }
+        .sheet(isPresented: $comments) { CommentsSheet(tube: engine.tube, token: engine.watch.comments) }
+        .sheet(isPresented: $chapters) { ChaptersSheet(chapters: engine.watch.chapters, go: { engine.seek($0); chapters = false }, clock: engine.clock) }
+        .sheet(isPresented: $queue) { QueueSheet(engine: engine) }
+        .onChange(of: holding) { _, on in if !engine.mini { if on { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }; engine.rush(on) } }
     }
 
     private func swipe(_ travel: CGFloat, wide: Bool) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .onChanged { if !wide || engine.mini { drag = $0.translation.height } }
+            .onChanged { v in
+                if !wide || engine.mini { drag = v.translation.height; return }
+                // Sideways: brightness on the left, volume on the right, the middle leaves full screen.
+                let x = v.startLocation.x / size.width
+                guard x < 0.33 || x > 0.67, !holding, slideFrom != nil || abs(v.translation.height) > abs(v.translation.width) else { return }
+                let left = x < 0.33, from = slideFrom ?? (left ? Double(UIScreen.main.brightness) : SystemVolume.level)
+                slideFrom = from
+                let to = min(1, max(0, from - Double(v.translation.height / size.height) * 1.3))
+                if left { UIScreen.main.brightness = to } else { SystemVolume.level = to }
+                engine.say("\(left ? "Brightness" : "Volume") \(Int((to * 100).rounded()))%")
+            }
             .onEnded { v in
+                if slideFrom != nil { slideFrom = nil; return }
                 if wide, !engine.mini { if v.translation.height > 60 { engine.turn(false) }; return }
                 let end = (engine.mini ? 1 : 0) + v.predictedEndTranslation.height / travel
                 settle(mini: end > 0.4)
@@ -154,7 +183,12 @@ struct PlayerView: View {
                 VStack {
                     HStack {
                         if !wide { icon("chevron.down", 18, "Minimise") { settle(mini: true) } }
+                        if engine.watch.chapters.count > 1 { ChapterLabel(chapters: engine.watch.chapters, clock: engine.clock) { chapters = true } }
                         Spacer()
+                        if !engine.queue.isEmpty {
+                            icon("forward.end.fill", 18, "Play next") { engine.playNext() }
+                            icon("list.bullet", 18, "Up next") { queue = true }
+                        }
                         icon("gearshape.fill", 18, "Quality and speed") { settings = true }
                         if wide { icon(engine.fill ? "rectangle.arrowtriangle.2.inward" : "rectangle.arrowtriangle.2.outward", 18, engine.fill ? "Show whole picture" : "Fill screen") { engine.toggleFill() } }
                         icon("pip.enter", 18, "Picture in picture") { engine.pictureInPicture() }
@@ -191,21 +225,78 @@ struct PlayerView: View {
 /// Redraws only when the video or suggestions change, not while the player is dragged.
 struct Details: View, Equatable {
     let engine: Engine
-    let video: Video?, related: [Video]
-    let openChannel: () -> Void
+    let video: Video?, related: [Video], info: WatchInfo
+    @ObservedObject var blocker: Blocker
+    let openChannel: () -> Void, openComments: () -> Void, openChapters: () -> Void
     let play: (Video) -> Void, more: () -> Void
-    static func == (a: Details, b: Details) -> Bool { a.video == b.video && a.related == b.related }
+    static func == (a: Details, b: Details) -> Bool { a.video == b.video && a.related == b.related && a.info == b.info }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 Text(video?.title ?? "").font(.title3.bold())
+                About(info: info)
                 ActionRow(engine: engine, openChannel: openChannel)
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        if !info.comments.isEmpty { Pill(title: "Comments", act: openComments) }
+                        if info.chapters.count > 1 { Pill(title: "Chapters", act: openChapters) }
+                        if engine.signedIn == true, let video { Pill(title: "Save to playlist") { engine.saving = video } }
+                        if let video, let u = URL(string: "https://youtu.be/\(video.id)") {
+                            ShareLink(item: u) { Text("Share").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36).background(Look.raised, in: Capsule()) }
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
             }
             .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-            VideoList(videos: related, play: play, more: more)
+            VideoList(videos: related, play: play, more: more, blocker: blocker)
         }
         .id(video?.id) // a new video starts at the top
         .scrollIndicators(.hidden)
+    }
+}
+
+/// Views and date, with the description behind a tap.
+struct About: View {
+    let info: WatchInfo
+    @State private var open = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { withAnimation(.easeOut(duration: 0.2)) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Text([info.views, info.date].filter { !$0.isEmpty }.joined(separator: " · "))
+                    if !info.about.isEmpty { Text(open ? "less" : "more").fontWeight(.semibold).foregroundStyle(.white) }
+                }
+                .font(.footnote).foregroundStyle(.secondary).frame(minHeight: 24)
+            }
+            .disabled(info.about.isEmpty)
+            if open { Text(info.about).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled) }
+        }
+    }
+}
+
+struct ChapterLabel: View {
+    let chapters: [Chapter]
+    @ObservedObject var clock: Clock
+    let open: () -> Void
+    var body: some View {
+        if let c = chapters.last(where: { $0.time <= clock.time }) {
+            Button(action: open) { Text(c.title).font(.footnote.weight(.semibold)).lineLimit(1).frame(maxWidth: 170, alignment: .leading).frame(height: 48) }.accessibilityLabel("Chapter: \(c.title)")
+        }
+    }
+}
+
+/// iOS only lets an app change the volume through its own slider, so one sits off screen.
+@MainActor
+enum SystemVolume {
+    private static let view: MPVolumeView = {
+        let v = MPVolumeView(frame: CGRect(x: -2000, y: -2000, width: 100, height: 40))
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.addSubview(v)
+        return v
+    }()
+    static var level: Double {
+        get { _ = view; return Double(AVAudioSession.sharedInstance().outputVolume) }
+        set { view.subviews.compactMap { $0 as? UISlider }.first?.value = Float(newValue) }
     }
 }
 
@@ -235,6 +326,7 @@ struct TimeSlider: View {
 struct ActionRow: View {
     @ObservedObject var engine: Engine
     let openChannel: () -> Void
+    @State private var leaving = false
     var body: some View {
         HStack(spacing: 6) {
             Button(action: openChannel) {
@@ -260,14 +352,19 @@ struct ActionRow: View {
                     .frame(minWidth: 40, minHeight: 44)
                 }
                     .accessibilityLabel(engine.dislikes.map { "Dislike, about \($0)" } ?? "Dislike").accessibilityAddTraits(a.disliked ? .isSelected : [])
-                Button { engine.press("subscribe") } label: {
+                Button { if a.subscribed { leaving = true } else { subscribe(true) } } label: {
                     Text(a.subscribed ? "Subscribed" : "Subscribe").font(.footnote.weight(.semibold)).padding(.horizontal, 13).frame(height: 32)
                         .foregroundStyle(a.subscribed ? .white : .black).background(a.subscribed ? Look.raised : .white, in: Capsule())
                 }
-                .disabled(a.subscribed)
             }
         }
         .sensoryFeedback(.selection, trigger: engine.actions.liked)
+        .confirmationDialog("Unsubscribe from \(engine.current?.channel ?? "this channel")?", isPresented: $leaving, titleVisibility: .visible) { Button("Unsubscribe", role: .destructive) { subscribe(false) } }
+    }
+    private func subscribe(_ on: Bool) {
+        guard let id = engine.current?.channelId, !id.isEmpty else { return }
+        engine.actions.subscribed = on
+        Task { if !(await engine.subscribe(id, on)), engine.current?.channelId == id { engine.actions.subscribed = !on } }
     }
 }
 
@@ -285,6 +382,12 @@ struct SettingsSheet: View {
                     Text(engine.height > 0 ? "Now playing in \(engine.height)p. Higher quality uses more battery and data." : "Higher quality uses more battery and data.")
                 }
                 Section { Toggle("Captions", isOn: Binding(get: { engine.captions }, set: { engine.setCaptions($0) })).tint(Look.accent) }
+                Section { Toggle("Skip sponsors", isOn: $engine.skipSponsors).tint(Look.accent) } footer: { Text("Jumps over paid promotions that other viewers have marked.") }
+                Section {
+                    Picker("Sleep timer", selection: Binding(get: { engine.sleep }, set: { engine.setSleep($0) })) {
+                        Text("Off").tag(0); Text("15 min").tag(15); Text("30 min").tag(30); Text("60 min").tag(60); Text("End of video").tag(-1)
+                    }
+                }
                 Section("Speed") {
                     Picker("Speed", selection: Binding(get: { engine.speed }, set: { engine.setSpeed($0) })) {
                         ForEach([0.75, 1, 1.25, 1.5, 2], id: \.self) { Text($0 == 1 ? "Normal" : "\($0.formatted())×").tag($0) }
@@ -318,26 +421,5 @@ struct SettingsSheet: View {
     private func row(_ t: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
         Button(action: act) { HStack { Text(t); Spacer(); if on { Image(systemName: "checkmark").fontWeight(.semibold) } }.contentShape(Rectangle()) }
             .foregroundStyle(.white).accessibilityAddTraits(on ? .isSelected : [])
-    }
-}
-
-struct ChannelSheet: View {
-    @ObservedObject var engine: Engine
-    @ObservedObject var feed: Feed
-    @State private var title = ""
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VideoList(videos: feed.videos, play: { engine.play($0); dismiss() }, more: feed.more, feed: feed).padding(.top, 10)
-                if feed.videos.isEmpty {
-                    if feed.loading { ProgressView().padding(.top, 100) } else { Notice(title: "Nothing here", detail: feed.problem ?? "This channel has no normal videos.") }
-                }
-            }
-            .background(Look.back).scrollIndicators(.hidden)
-            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-        }
-        .onAppear { title = engine.current?.channel ?? "" }
     }
 }

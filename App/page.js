@@ -125,7 +125,7 @@
     let last = 0;
     const tell = force => {
       const v = video(), t = Date.now(); if (!v || (!force && t - last < 400)) return; last = t;
-      send({ id: new URLSearchParams(location.search).get('v') || '', playing: !v.paused, time: v.currentTime || 0, duration: isFinite(v.duration) ? v.duration : 0 });
+      send({ id: new URLSearchParams(location.search).get('v') || '', ended: v.ended, playing: !v.paused, time: v.currentTime || 0, duration: isFinite(v.duration) ? v.duration : 0 });
     };
     for (const e of ['playing', 'seeked', 'durationchange', 'ended']) document.addEventListener(e, () => tell(true), true);
     document.addEventListener('timeupdate', () => tell(false), true);
@@ -192,7 +192,7 @@
     document.addEventListener('resize', applyQuality, true);
 
     // Like and subscribe press YouTube's own buttons, so they count on the account as usual.
-    const press = { like: 'like-button-view-model button', dislike: 'dislike-button-view-model button', subscribe: 'yt-subscribe-button-view-model button,ytm-subscribe-button-renderer button' };
+    const press = { like: 'like-button-view-model button', dislike: 'dislike-button-view-model button' };
     const on = k => document.querySelector(press[k])?.getAttribute('aria-pressed') === 'true';
     let subscribed;
     const tellActions = () => {
@@ -200,9 +200,9 @@
       subscribed ??= !!dig(window.ytInitialData?.frameworkUpdates, 'subscriptionStateEntity')?.subscribed;
       send({ actions: { liked: on('like'), disliked: on('dislike'), subscribed, likes: document.querySelector(press.like).textContent.trim() } });
     };
+    window.__subscribed = on => { subscribed = on; tellActions(); }; // the app subscribes by itself and reports it here
     window.__press = k => {
-      if (k === 'subscribe' && subscribed) return; // pressing again would open a hidden menu
-      document.querySelector(press[k])?.click(); if (k === 'subscribe') subscribed = true;
+      document.querySelector(press[k])?.click();
       for (const ms of [300, 1500]) setTimeout(tellActions, ms);
     };
     for (const ms of [1500, 3000, 6000]) setTimeout(tellActions, ms);

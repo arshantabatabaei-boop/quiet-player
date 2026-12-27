@@ -17,6 +17,7 @@ jobs:
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Player.app Payload/
           test -f Payload/Player.app/page.js
+          test -f Payload/Player.app/api.js
           test -f Payload/Player.app/Assets.car
           test -d Payload/Player.app/PlugIns/Share.appex
           zip -qry Player.ipa Payload
