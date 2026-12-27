@@ -8,7 +8,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && xcodegen generate
+      - run: |
+          curl -fsSL -o /tmp/xg.zip https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip && unzip -q /tmp/xg.zip -d /tmp/xg && /tmp/xg/xcodegen/bin/xcodegen generate || { brew install xcodegen && xcodegen generate; }
       - run: |
           set -o pipefail
           xcodebuild -project Player.xcodeproj -scheme Player -configuration Release \
@@ -35,9 +36,10 @@ jobs:
           xcrun simctl install $ID build-sim/Build/Products/Debug-iphonesimulator/Player.app
           xcrun simctl launch $ID local.player.app -halfway YES; sleep 15; xcrun simctl io $ID screenshot home.png
           xcrun simctl terminate $ID local.player.app
-          xcrun simctl launch $ID local.player.app -tab 2; sleep 8; xcrun simctl io $ID screenshot you.png
+          xcrun simctl launch $ID local.player.app -tab 2; sleep 30; xcrun simctl io $ID screenshot you.png
           xcrun simctl terminate $ID local.player.app
-          xcrun simctl launch $ID local.player.app -tab 2 -stats YES; sleep 8; xcrun simctl io $ID screenshot stats.png
+          xcrun simctl launch $ID local.player.app -tab 2 -stats YES; sleep 30; xcrun simctl io $ID screenshot stats.png
+          xcrun simctl spawn $ID launchctl list | grep local.player.app || echo 'APP NOT RUNNING after stats'
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -settings YES; sleep 10; xcrun simctl io $ID screenshot settings.png
           xcrun simctl terminate $ID local.player.app; sleep 2; xcrun simctl io $ID screenshot icon.png
