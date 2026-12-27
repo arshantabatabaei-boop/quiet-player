@@ -18,6 +18,8 @@ struct PlayerApp: App {
             RootView(engine: engine)
                 .preferredColorScheme(.dark)
                 .tint(.white)
+                .onOpenURL { engine.open($0) }
+                .alert(engine.linkProblem ?? "", isPresented: Binding(get: { engine.linkProblem != nil }, set: { if !$0 { engine.linkProblem = nil } })) { Button("OK") {} }
                 .onChange(of: phase) { _, new in if new == .background { engine.wentToBackground() } }
         }
     }

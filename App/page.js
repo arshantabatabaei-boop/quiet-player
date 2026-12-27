@@ -125,7 +125,7 @@
     let last = 0;
     const tell = force => {
       const v = video(), t = Date.now(); if (!v || (!force && t - last < 400)) return; last = t;
-      send({ playing: !v.paused, time: v.currentTime || 0, duration: isFinite(v.duration) ? v.duration : 0 });
+      send({ id: new URLSearchParams(location.search).get('v') || '', playing: !v.paused, time: v.currentTime || 0, duration: isFinite(v.duration) ? v.duration : 0 });
     };
     for (const e of ['playing', 'seeked', 'durationchange', 'ended']) document.addEventListener(e, () => tell(true), true);
     document.addEventListener('timeupdate', () => tell(false), true);
@@ -151,6 +151,28 @@
     const mp = () => document.querySelector('#movie_player');
     const unmute = () => { const v = video(), m = mp(); if (!v || !v.currentSrc) return; if (m?.isMuted?.()) m.unMute(); if (v.muted) v.muted = false; if ((m?.getVolume?.() ?? 100) < 100) m.setVolume(100); };
     for (const e of ['loadedmetadata', 'playing', 'volumechange']) document.addEventListener(e, unmute, true);
+
+    // Volume boost and tones. Only wired in when asked for, because the sound can't be unwired from a video afterwards.
+    let rack;
+    window.__sound = async (boost, bass, mid, treble) => {
+      const v = video(); if (!v || !v.currentSrc) return;
+      if (rack?.v !== v) {
+        if (boost === 1 && !bass && !mid && !treble) return;
+        const c = rack?.c || new AudioContext();
+        if (c.state !== 'running') await Promise.race([c.resume(), new Promise(r => setTimeout(r, 2000))]).catch(() => {});
+        if (c.state !== 'running') { rack = { c }; return send({ soundProblem: c.state }); } // wiring it now would silence the video
+        if (rack?.v === v) return window.__sound(boost, bass, mid, treble);
+        const tone = (type, f) => { const n = c.createBiquadFilter(); n.type = type; n.frequency.value = f; return n; };
+        const r = { c, v, bass: tone('lowshelf', 150), mid: tone('peaking', 1200), treble: tone('highshelf', 5000), gain: c.createGain(), limit: c.createDynamicsCompressor() };
+        r.limit.threshold.value = -3; r.limit.ratio.value = 20; r.limit.knee.value = 0; r.limit.attack.value = 0.002; // stops a loud boost from crackling
+        c.createMediaElementSource(v).connect(r.bass).connect(r.mid).connect(r.treble).connect(r.gain).connect(r.limit).connect(c.destination);
+        c.onstatechange = () => { if (c.state !== 'running' && !v.paused) c.resume().catch(() => {}); };
+        rack = r;
+      }
+      rack.bass.gain.value = bass; rack.mid.gain.value = mid; rack.treble.gain.value = treble; rack.gain.gain.value = boost;
+      send({ sound: true });
+    };
+    document.addEventListener('playing', () => { if (rack?.v && rack.c.state !== 'running') rack.c.resume().catch(() => {}); }, true);
 
     // 'best' holds the highest quality the video has, instead of letting YouTube lower it.
     let applied = '';

@@ -130,6 +130,7 @@ struct HomeScreen: View {
                 Button(action: account) { Face(url: engine.face, size: 32).frame(width: 44, height: 44) }.accessibilityLabel("You")
             }
             .padding(.horizontal, 14)
+            ContinueRow(unfinished: engine.unfinished, play: engine.play)
             VideoList(videos: feed.videos, play: engine.play, more: feed.more, feed: feed)
             if feed.videos.isEmpty {
                 if let p = feed.problem { Notice(title: "Couldn’t load your feed", detail: p, button: "Try again") { feed.load("/") } }
@@ -140,6 +141,41 @@ struct HomeScreen: View {
         }
         .scrollIndicators(.hidden)
         .refreshable { feed.load("/"); try? await Task.sleep(for: .seconds(1)) }
+    }
+}
+
+struct ContinueRow: View {
+    @ObservedObject var unfinished: Unfinished
+    let play: (Video) -> Void
+    var body: some View {
+        if !unfinished.items.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Continue watching").font(.headline).padding(.horizontal, 14)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(unfinished.items) { h in
+                            Button { play(Video(id: h.id, title: h.title, channel: h.channel)) } label: { card(h) }.buttonStyle(Pressable())
+                                .contextMenu { Button("Remove", systemImage: "xmark", role: .destructive) { unfinished.remove(h.id) } }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(.bottom, 24)
+        }
+    }
+    private func card(_ h: Halfway) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picture(urls: Picture.cover(h.id)).frame(width: 208, height: 117)
+                .overlay(alignment: .bottomLeading) {
+                    ZStack(alignment: .leading) { Color.white.opacity(0.3); Look.accent.frame(width: 208 * h.part) }.frame(height: 3)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+            Text(h.title).font(.footnote.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+            Text(h.left).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(width: 208, alignment: .leading).contentShape(Rectangle()).accessibilityElement(children: .combine)
     }
 }
 
@@ -167,6 +203,7 @@ struct YouScreen: View {
     @ObservedObject var feed: Feed
     let signIn: () -> Void
     @State private var leaving = false
+    @State private var stats = UserDefaults.standard.bool(forKey: "stats") // set only for screenshots
     var body: some View {
         ScrollView {
             HStack(spacing: 12) {
@@ -176,6 +213,7 @@ struct YouScreen: View {
                     if !engine.handle.isEmpty { Text(engine.handle).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                Button { stats = true } label: { Image(systemName: "chart.bar.fill").frame(width: 44, height: 44) }.foregroundStyle(.secondary).accessibilityLabel("Watch time")
                 if engine.signedIn == true { Button("Sign out") { leaving = true }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44) }
             }
             .padding(.horizontal, 14)
@@ -206,6 +244,7 @@ struct YouScreen: View {
         }
         .scrollIndicators(.hidden)
         .task(id: engine.signedIn) { if engine.signedIn == true, engine.shelf == nil { engine.show(.subscriptions) } }
+        .sheet(isPresented: $stats) { StatsSheet(stats: engine.stats) }
         .confirmationDialog("Sign out of YouTube in this app?", isPresented: $leaving, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { engine.signOut() }
         }

@@ -158,6 +158,12 @@ final class Feed: ObservableObject {
     }
 }
 
+/// 1 is normal volume. The tones are in decibels.
+struct Sound: Codable, Equatable {
+    var boost = 1.0, bass = 0.0, mid = 0.0, treble = 0.0
+    var flat: Bool { self == Sound() }
+}
+
 struct Quality: Identifiable, Equatable { let id: String, label: String }
 struct Actions: Equatable { var ready = false, liked = false, disliked = false, subscribed = false, likes = "" }
 
@@ -197,7 +203,15 @@ final class Engine: ObservableObject {
     private var starts: [Double] = []
     let player = Page(role: "player")
     @Published var signedIn: Bool?
-    @Published var current: Video?
+    @Published var current: Video? { didSet { if current?.id != oldValue?.id { countDislikes() } } }
+    /// An estimate from Return YouTube Dislike, since YouTube hides the real number.
+    @Published var dislikes: Int?
+    let unfinished = Unfinished()
+    let stats = Stats()
+    @Published var limitHit = false
+    @Published var linkProblem: String?
+    @Published private(set) var sound = UserDefaults.standard.data(forKey: "sound").flatMap { try? JSONDecoder().decode(Sound.self, from: $0) } ?? Sound()
+    private var startAt: Double?
     @Published var related: [Video] = []
     @Published var playing = false
     @Published var blocked: String?
@@ -224,6 +238,8 @@ final class Engine: ObservableObject {
         player.onFailure = { [weak self] in self?.blocked = $0 }
         home.load("/")
         let args = UserDefaults.standard // only set when launched for screenshots
+        if args.bool(forKey: "halfway") { unfinished.sample() }
+        if args.bool(forKey: "stats") { stats.sample() }
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
         if args.bool(forKey: "frame") { // layout check: a solid block stands in for the picture
@@ -232,7 +248,7 @@ final class Engine: ObservableObject {
                 try? await Task.sleep(for: .seconds(6))
                 player.run("(() => { const s = document.createElement('style'); s.textContent = 'video{background:#0c6!important;object-position:9999px 0!important;object-fit:none!important}'; document.documentElement.append(s) })()")
                 if args.bool(forKey: "unfixed") { player.run("document.querySelectorAll('[data-up]').forEach(e => { delete e.dataset.up })") }
-                blocked = nil
+                blocked = nil; signedIn = true; actions = Actions(ready: true, likes: "111K")
                 if args.bool(forKey: "sideways") { turn(true) }
             }
         }
@@ -241,7 +257,7 @@ final class Engine: ObservableObject {
     func show(_ s: Shelf) { shelf = s; library.load(s.path, s.query) }
 
     func signOut() {
-        close(); shelf = nil; face = ""; name = ""; handle = ""
+        close(); unfinished.clear(); stats.clear(); shelf = nil; face = ""; name = ""; handle = ""
         let store = WKWebsiteDataStore.default()
         store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { [weak self] in
             Task { @MainActor in self?.signedIn = false; self?.home.load("/") }
@@ -261,13 +277,52 @@ final class Engine: ObservableObject {
 
     func find(_ q: String) { search.load("/results", ["search_query": q]) }
 
-    func play(_ v: Video) {
-        if v.id == current?.id { mini = false; return }
+    func play(_ v: Video) { play(v, at: nil) }
+    func play(_ v: Video, at: Double?) {
+        if v.id == current?.id { mini = false; if let at { seek(at) }; return }
         qualities = []; height = 0; speed = 1; actions = Actions()
         current = v; related = []; relatedPage = ""; clock.time = 0; clock.duration = 0; blocked = nil; playing = true; mini = false
         tapped = Date()
-        player.open("/watch", ["v": v.id])
+        startAt = at ?? unfinished.start(of: v.id)
+        load(v.id)
     }
+    private func load(_ id: String) {
+        player.open("/watch", ["v": id].merging(startAt.map { ["t": "\(Int($0))s"] } ?? [:]) { a, _ in a })
+    }
+    /// A link from the share sheet: quietplayer://play?u=...
+    func open(_ u: URL) {
+        guard u.scheme == "quietplayer", let s = URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "u" })?.value else { return }
+        switch Link(s) {
+        case .video(let id, let at): play(Video(id: id, title: "", channel: ""), at: at)
+        case .short: linkProblem = "That link is a Short, and this app leaves Shorts out."
+        case nil: linkProblem = "That isn’t a link to a YouTube video."
+        }
+    }
+    func setSound(_ s: Sound) {
+        guard s != sound else { return }
+        sound = s
+        UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: "sound")
+        applySound()
+    }
+    private func applySound() { player.run("window.__sound && window.__sound(\(sound.boost), \(sound.bass), \(sound.mid), \(sound.treble))") }
+    /// The page can't let go of the sound once it is processed, so going back to normal reopens the video at the same spot.
+    func resetSound() {
+        guard !sound.flat else { return }
+        sound = Sound(); UserDefaults.standard.removeObject(forKey: "sound")
+        if let v = current { startAt = clock.time; playing = true; load(v.id) }
+    }
+    func keepWatching() { stats.allowToday(); limitHit = false; playing = true; player.run("document.querySelector('video')?.play()") }
+    private func countDislikes() {
+        dislikes = nil
+        guard let id = current?.id, let url = URL(string: "https://returnyoutubedislikeapi.com/votes?videoId=\(id)") else { return }
+        Task {
+            guard let (d, r) = try? await Self.plain.data(from: url), (r as? HTTPURLResponse)?.statusCode == 200,
+                  let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let n = (j["dislikes"] as? NSNumber)?.intValue,
+                  n > 0 || (j["likes"] as? NSNumber)?.intValue ?? 0 > 0, current?.id == id else { return }
+            dislikes = n
+        }
+    }
+    private static let plain = URLSession(configuration: .ephemeral) // no cookies, only the video's id is sent
     func setQuality(_ q: String) {
         quality = q
         UserDefaults.standard.set(q, forKey: "quality")
@@ -292,7 +347,7 @@ final class Engine: ObservableObject {
         channel.load("/channel/\(id)/videos", expecting: "/videos")
     }
     func close() {
-        current = nil; related = []; playing = false
+        current = nil; related = []; playing = false; limitHit = false
         player.web.load(URLRequest(url: URL(string: "about:blank")!))
     }
     func toggle() {
@@ -304,16 +359,23 @@ final class Engine: ObservableObject {
         player.run("(v => { if (v) v.currentTime = \(clock.time) })(document.querySelector('video'))")
     }
     func pictureInPicture() { player.run("document.querySelector('video')?.webkitSetPresentationMode?.('picture-in-picture')") }
-    func wentToBackground() { if playing { player.run("window.__resume && window.__resume()") } }
+    func wentToBackground() { stats.save(); if playing { player.run("window.__resume && window.__resume()") } }
 
     private func heard(_ m: [String: Any]) {
         guard current != nil else { return }
         if let p = m["playing"] as? Bool, p != playing { playing = p }
-        if m["qualities"] != nil { applyFit(); if captions { setCaptions(true) } }
+        if m["qualities"] != nil { applyFit(); if captions { setCaptions(true) }; if !sound.flat { applySound() } }
         if let t = (m["time"] as? NSNumber)?.doubleValue { clock.time = t
             if t > 0, let from = tapped { tapped = nil; starts = Array((starts + [Date().timeIntervalSince(from)]).suffix(10)); report["videoStartSeconds"] = starts; saveReport() }
             if t > 0, blocked != nil { blocked = nil } }
         if let d = (m["duration"] as? NSNumber)?.doubleValue, d != clock.duration { clock.duration = d }
+        // The id check drops late ticks from the video that was open before.
+        if let id = m["id"] as? String, let v = current, id == v.id, clock.duration > 0 {
+            if let from = startAt { startAt = nil; if clock.time < from - 3, from < clock.duration { seek(from) } }
+            stats.tick(channel: v.channel, playing: playing)
+            if playing, stats.over() { limitHit = true; playing = false; player.run("document.querySelector('video')?.pause()") }
+            unfinished.note(id: id, title: v.title, channel: v.channel, time: clock.time, duration: clock.duration)
+        }
         if let b = m["blocked"] as? String, !checking { blocked = b; playing = false }
         if let n = m["now"] as? [String: Any], let v = Video(n) {
             if v.id != current?.id { current = v }

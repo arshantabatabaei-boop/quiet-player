@@ -73,7 +73,7 @@ struct PlayerView: View {
     let size: CGSize, insets: EdgeInsets, bar: CGFloat
     @State private var drag: CGFloat = 0
     @State private var controls = true
-    @State private var settings = false
+    @State private var settings = UserDefaults.standard.bool(forKey: "settings") // set only for screenshots
     @State private var channel = false
     @State private var scrub: Double?
     @State private var hide: Task<Void, Never>?
@@ -141,6 +141,8 @@ struct PlayerView: View {
     @ViewBuilder private func overlay(wide: Bool) -> some View {
         if let b = engine.blocked {
             Notice(title: "Can’t play this", detail: b).background(.black)
+        } else if engine.limitHit {
+            Notice(title: "That’s your limit for today", detail: "You set \(Stats.text(Double(engine.stats.limit) * 60)) a day.", button: "Keep watching today") { engine.keepWatching() }.background(.black)
         } else if controls {
             ZStack {
                 Color.black.opacity(0.45)
@@ -250,8 +252,14 @@ struct ActionRow: View {
                     HStack(spacing: 5) { Image(systemName: a.liked ? "hand.thumbsup.fill" : "hand.thumbsup"); Text(a.likes).font(.footnote) }.frame(minWidth: 44, minHeight: 44)
                 }
                 .accessibilityLabel("Like").accessibilityAddTraits(a.liked ? .isSelected : [])
-                Button { engine.press("dislike") } label: { Image(systemName: a.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown").frame(width: 40, height: 44) }
-                    .accessibilityLabel("Dislike").accessibilityAddTraits(a.disliked ? .isSelected : [])
+                Button { engine.press("dislike") } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: a.disliked ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        if let n = engine.dislikes { Text(n.formatted(.number.notation(.compactName))).font(.footnote) }
+                    }
+                    .frame(minWidth: 40, minHeight: 44)
+                }
+                    .accessibilityLabel(engine.dislikes.map { "Dislike, about \($0)" } ?? "Dislike").accessibilityAddTraits(a.disliked ? .isSelected : [])
                 Button { engine.press("subscribe") } label: {
                     Text(a.subscribed ? "Subscribed" : "Subscribe").font(.footnote.weight(.semibold)).padding(.horizontal, 13).frame(height: 32)
                         .foregroundStyle(a.subscribed ? .white : .black).background(a.subscribed ? Look.raised : .white, in: Capsule())
@@ -283,11 +291,29 @@ struct SettingsSheet: View {
                     }
                     .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 }
+                Section {
+                    slide("Volume", \.boost, 1...3, 0.25) { "\(Int(($0 * 100).rounded()))%" }
+                    slide("Bass", \.bass, -12...12, 1, decibels)
+                    slide("Middle", \.mid, -12...12, 1, decibels)
+                    slide("Treble", \.treble, -12...12, 1, decibels)
+                    if !engine.sound.flat { Button("Back to normal") { engine.resetSound() }.foregroundStyle(Look.accent) }
+                } header: { Text("Sound") } footer: {
+                    Text("If the sound stops when you lock the phone, tap Back to normal.")
+                }
             }
             .navigationTitle("Playback").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         .presentationDetents([.medium, .large])
+    }
+    private func decibels(_ v: Double) -> String { v == 0 ? "0" : String(format: "%+.0f dB", v) }
+    private func slide(_ t: String, _ key: WritableKeyPath<Sound, Double>, _ range: ClosedRange<Double>, _ step: Double, _ show: @escaping (Double) -> String) -> some View {
+        HStack(spacing: 12) {
+            Text(t).frame(width: 62, alignment: .leading)
+            Slider(value: Binding(get: { engine.sound[keyPath: key] }, set: { var s = engine.sound; s[keyPath: key] = $0; engine.setSound(s) }), in: range, step: step)
+                .tint(Look.accent).accessibilityLabel(t).accessibilityValue(show(engine.sound[keyPath: key]))
+            Text(show(engine.sound[keyPath: key])).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).frame(width: 52, alignment: .trailing)
+        }
     }
     private func row(_ t: String, _ on: Bool, _ act: @escaping () -> Void) -> some View {
         Button(action: act) { HStack { Text(t); Spacer(); if on { Image(systemName: "checkmark").fontWeight(.semibold) } }.contentShape(Rectangle()) }

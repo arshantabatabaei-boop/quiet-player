@@ -18,6 +18,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Player.app Payload/
           test -f Payload/Player.app/page.js
           test -f Payload/Player.app/Assets.car
+          test -d Payload/Player.app/PlugIns/Share.appex
           zip -qry Player.ipa Payload
       - uses: actions/upload-artifact@v4
         with: { name: Player, path: Player.ipa }
@@ -35,9 +36,13 @@ jobs:
           xcodebuild -project Player.xcodeproj -scheme Player -destination "id=$ID" -derivedDataPath build CODE_SIGNING_ALLOWED=NO build | tail -20
           xcrun simctl bootstatus $ID
           xcrun simctl install $ID build/Build/Products/Debug-iphonesimulator/Player.app
-          xcrun simctl launch $ID local.player.app; sleep 15; xcrun simctl io $ID screenshot home.png
+          xcrun simctl launch $ID local.player.app -halfway YES; sleep 15; xcrun simctl io $ID screenshot home.png
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -tab 2; sleep 8; xcrun simctl io $ID screenshot you.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -tab 2 -stats YES; sleep 8; xcrun simctl io $ID screenshot stats.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -video aqz-KE-bpKQ -settings YES; sleep 10; xcrun simctl io $ID screenshot settings.png
           xcrun simctl terminate $ID local.player.app; sleep 2; xcrun simctl io $ID screenshot icon.png
           xcrun simctl launch $ID local.player.app -search lofi; sleep 15; xcrun simctl io $ID screenshot search.png
           xcrun simctl terminate $ID local.player.app
