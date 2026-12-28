@@ -162,10 +162,15 @@ final class Feed: ObservableObject {
             if mine == attempt, fresh, videos.count < 12 { more() }
             // YouTube's page sometimes hangs. Ask again instead of waiting for someone to reopen the app.
             try? await Task.sleep(for: .seconds(3))
-            if mine == attempt, !fresh, page.web.estimatedProgress < 0.5 { again() }
-            try? await Task.sleep(for: .seconds(8))
-            if mine == attempt, !fresh { again() }
-            try? await Task.sleep(for: .seconds(15))
+            // Only when it is truly stuck: restarting a page that is slow but moving would make it slower.
+            var before = page.web.estimatedProgress
+            if mine == attempt, !fresh, before < 0.2 { again(); before = 0 }
+            for _ in 0..<3 {
+                try? await Task.sleep(for: .seconds(8))
+                guard mine == attempt, !fresh else { break }
+                let now = page.web.estimatedProgress
+                if now <= before, retries < 2 { again(); before = 0 } else { before = now }
+            }
             if mine == attempt { loading = false }
         }
     }
