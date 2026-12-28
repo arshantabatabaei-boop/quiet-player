@@ -216,9 +216,12 @@ struct YouScreen: View {
                     if !engine.handle.isEmpty { Text(engine.handle).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer()
-                Button { hidden = true } label: { Image(systemName: "hand.raised.fill").frame(width: 40, height: 44) }.foregroundStyle(.secondary).accessibilityLabel("Hidden videos")
-                Button { stats = true } label: { Image(systemName: "chart.bar.fill").frame(width: 44, height: 44) }.foregroundStyle(.secondary).accessibilityLabel("Watch time")
-                if engine.signedIn == true { Button("Sign out") { leaving = true }.font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44) }
+                Menu {
+                    Button("Watch time", systemImage: "chart.bar.fill") { stats = true }
+                    Button("Hidden videos", systemImage: "hand.raised.fill") { hidden = true }
+                    if engine.signedIn == true { Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { leaving = true } }
+                } label: { Image(systemName: "ellipsis.circle").font(.title3).frame(width: 44, height: 44).contentShape(Rectangle()) }
+                    .accessibilityLabel("More")
             }
             .padding(.horizontal, 14)
             if engine.signedIn == true {
