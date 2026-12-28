@@ -290,6 +290,7 @@ final class Engine: ObservableObject {
             if let s = m["signedIn"] as? Bool { self?.signedIn = s }
             if let f = m["face"] as? String, !f.isEmpty { self?.face = f }
             if let n = m["name"] as? String, !n.isEmpty { self?.name = n; self?.handle = m["handle"] as? String ?? "" }
+            if let c = m["searchCheck"] { self?.report["search"] = c; self?.saveReport() }
             if let c = m["accountCheck"] as? String { self?.report["account"] = c; self?.saveReport() }
             if let self, self.report["feedSeconds"] == nil, m["videos"] != nil { self.report["feedRetries"] = self.home.retries; self.home.remember(); self.report["feedSeconds"] = Date().timeIntervalSince(self.launched); self.report["version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"]; self.saveReport() }
             self?.note("home", m, self?.home)
