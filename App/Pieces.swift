@@ -48,9 +48,19 @@ final class Pieces {
         var height = 0, scale = 1.0
         Self.walk(head, 0, head.count) { name, a, _ in
             if name == "mdhd" { scale = Double(Self.u32(head, a + (head[a + 8] == 1 ? 28 : 20))) }
-            if name == "avc1" { height = Int(head[a + 32]) << 8 | Int(head[a + 33]) }
+            if name == "avc1" { height = Int(head[a + 34]) << 8 | Int(head[a + 35]) }
         }
         kinds.append(Kind(head: head, height: height, scale: scale)); now = kinds.count - 1
+    }
+    /// The header already states the full length, and Apple's reader would add the pieces on top of that.
+    private static func unsized(_ head: Data) -> Data {
+        var d = head
+        walk(head, 0, head.count) { name, a, _ in
+            guard let old = ["mvhd": 24, "tkhd": 28, "mdhd": 24, "mehd": 12][name] else { return }
+            let long = head[a + 8] == 1, at = a + (long && name != "mehd" ? old + 8 : old)
+            for i in at..<at + (long ? 8 : 4) where i < d.count { d[i] = 0 }
+        }
+        return d
     }
     private func keep(_ m: Data, _ body: Data) throws {
         var start: Double?, ticks = 0.0, each = 0.0
@@ -81,32 +91,52 @@ final class Pieces {
     var height: Int { best.map { kinds[$0].height } ?? 0 }
     var bytes: UInt64 { end }
     /// The first moment that is still missing in the best quality, or nil when the track is whole.
-    func gap(upTo total: Double) -> Double? {
-        guard let best else { return 0 }
-        var have = 0.0
-        for p in parts.filter({ $0.kind == best }).sorted(by: { $0.start < $1.start }) {
+    func gap(from: Double = 0, upTo total: Double) -> Double? {
+        guard let best else { return from }
+        var have = from
+        for p in parts.filter({ $0.kind == best }).sorted(by: { $0.start < $1.start }) where p.start + p.length > from && p.start < total {
             if p.start > have + 0.3 { return have }
             have = max(have, p.start + p.length)
         }
         return have < total - 1 ? have : nil
     }
-    func finish(to out: URL) throws {
+    /// Writes the pieces that cover the wanted time as one file that starts at zero, and returns the moment in the video where it starts.
+    @discardableResult
+    func finish(to out: URL, from: Double = 0, upTo: Double = .infinity) throws -> Double {
         guard let best else { throw CocoaError(.fileReadCorruptFile) }
+        let use = parts.filter { $0.kind == best && $0.start + $0.length > from && $0.start < upTo }.sorted { $0.start < $1.start }
+        guard let first = use.first?.start else { throw CocoaError(.fileReadCorruptFile) }
         try handle.synchronize()
-        let from = try FileHandle(forReadingFrom: raw); defer { try? from.close() }
+        let source = try FileHandle(forReadingFrom: raw); defer { try? source.close() }
         FileManager.default.createFile(atPath: out.path, contents: nil)
         let to = try FileHandle(forWritingTo: out); defer { try? to.close() }
-        try to.write(contentsOf: kinds[best].head)
-        for p in parts.filter({ $0.kind == best }).sorted(by: { $0.start < $1.start }) {
-            try autoreleasepool { try from.seek(toOffset: p.offset); try to.write(contentsOf: from.read(upToCount: p.size) ?? Data()) }
+        try to.write(contentsOf: Self.unsized(kinds[best].head))
+        let back = UInt64((first * kinds[best].scale).rounded())
+        for p in use {
+            try autoreleasepool {
+                try source.seek(toOffset: p.offset)
+                try to.write(contentsOf: Self.moved(try source.read(upToCount: p.size) ?? Data(), back))
+            }
         }
+        return first
+    }
+    /// Apple's tools refuse a file whose first piece starts in the middle, so every piece is moved to the front by the same amount.
+    private static func moved(_ d: Data, _ back: UInt64) -> Data {
+        guard back > 0 else { return d }
+        var x = d
+        walk(d, 0, d.count) { name, a, _ in
+            guard name == "tfdt" else { return }
+            let long = d[a + 8] == 1, old = long ? u64(d, a + 12) : UInt64(u32(d, a + 12)), new = old >= back ? old - back : 0, n = long ? 8 : 4
+            for i in 0..<n { x[a + 12 + i] = UInt8(truncatingIfNeeded: new >> UInt64((n - 1 - i) * 8)) }
+        }
+        return x
     }
 
     // MARK: MP4 boxes
     private static func u32(_ d: Data, _ i: Int) -> UInt32 { let s = d.startIndex + i; guard s + 4 <= d.endIndex else { return 0 }; return d[s..<s + 4].reduce(0) { $0 << 8 | UInt32($1) } }
     private static func u64(_ d: Data, _ i: Int) -> UInt64 { UInt64(u32(d, i)) << 32 | UInt64(u32(d, i + 4)) }
     private static func name(_ d: Data, _ i: Int) -> String { let s = d.startIndex + i; return s + 4 <= d.endIndex ? String(decoding: d[s..<s + 4], as: UTF8.self) : "" }
-    private static let folders: [String: Int] = ["moov": 8, "trak": 8, "mdia": 8, "minf": 8, "stbl": 8, "stsd": 16, "moof": 8, "traf": 8]
+    private static let folders: [String: Int] = ["moov": 8, "trak": 8, "mdia": 8, "minf": 8, "stbl": 8, "stsd": 16, "moof": 8, "traf": 8, "mvex": 8]
     private static func walk(_ d: Data, _ from: Int, _ to: Int, _ see: (String, Int, Int) -> Void) {
         var a = from
         while a + 8 <= to {

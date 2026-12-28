@@ -58,6 +58,7 @@ private struct VideoMenu: ViewModifier {
             if let engine {
                 Button("Play next", systemImage: "text.insert") { engine.enqueue(video, first: true) }
                 Button("Add to queue", systemImage: "text.append") { engine.enqueue(video, first: false) }
+                Button("Download", systemImage: "arrow.down.circle") { engine.downloading = video }
                 if engine.signedIn == true { Button("Save to playlist", systemImage: "plus.rectangle.on.folder") { engine.saving = video } }
                 if !video.channelId.isEmpty { Button("Open channel", systemImage: "person.crop.square") { engine.openChannel(video) } }
                 if let u = URL(string: "https://youtu.be/\(video.id)") { ShareLink(item: u) }

@@ -46,6 +46,9 @@ final class Tube {
         }
         throw Plain("YouTube is still loading. Try again in a moment.")
     }
+    func visitor() async -> String {
+        (try? await web.callAsyncJavaScript("return window.ytcfg?.get?.('INNERTUBE_CONTEXT')?.client?.visitorData || ''", contentWorld: .page)) as? String ?? ""
+    }
     func run(_ name: String, _ args: [String: Any]) async throws { let _: Nothing = try await ask(name, args) }
 
     /// Sponsored parts, from SponsorBlock. Only the first characters of a scrambled video id are sent.

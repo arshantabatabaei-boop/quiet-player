@@ -206,6 +206,7 @@ struct YouScreen: View {
     @State private var leaving = false
     @State private var playlists = false
     @State private var hidden = false
+    @State private var saved = false
     @State private var stats = UserDefaults.standard.bool(forKey: "stats") // set only for screenshots
     var body: some View {
         ScrollView {
@@ -217,6 +218,7 @@ struct YouScreen: View {
                 }
                 Spacer()
                 Menu {
+                    Button("Saved", systemImage: "arrow.down.circle") { saved = true }
                     Button("Watch time", systemImage: "chart.bar.fill") { stats = true }
                     Button("Hidden videos", systemImage: "hand.raised.fill") { hidden = true }
                     if engine.signedIn == true { Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { leaving = true } }
@@ -253,6 +255,7 @@ struct YouScreen: View {
         .scrollIndicators(.hidden)
         .task(id: engine.signedIn) { if engine.signedIn == true, engine.shelf == nil { engine.show(.subscriptions) } }
         .sheet(isPresented: $playlists) { PlaylistsSheet(engine: engine) }
+        .sheet(isPresented: $saved) { SavedSheet(engine: engine, saver: engine.saver) }
         .sheet(isPresented: $hidden) { HiddenSheet(blocker: engine.blocker) }
         .sheet(isPresented: $stats) { StatsSheet(stats: engine.stats) }
         .confirmationDialog("Sign out of YouTube in this app?", isPresented: $leaving, titleVisibility: .visible) {

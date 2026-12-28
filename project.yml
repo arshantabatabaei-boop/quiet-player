@@ -15,8 +15,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: local.player.app
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.10.0"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "20"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGNING_ALLOWED: "NO"
     info:
@@ -26,6 +26,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIBackgroundModes: [audio]
+        NSPhotoLibraryAddUsageDescription: Saves the videos and clips you choose to your Photos.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         CFBundleURLTypes: [{ CFBundleURLName: local.player.app, CFBundleURLSchemes: [quietplayer] }]
         UILaunchScreen: { UIColorName: LaunchBack }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
@@ -38,8 +41,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: local.player.app.share
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "0.10.0"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "20"
         CODE_SIGNING_ALLOWED: "NO"
     info:
       path: Share/Info.plist

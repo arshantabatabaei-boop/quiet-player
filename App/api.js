@@ -114,10 +114,6 @@
     async lists() { return { lists: lists(await call('browse', { browseId: 'FEplaylist_aggregation' })) }; },
     async newList({ title, video }) { const j = await call('playlist/create', { title, privacyStatus: 'PRIVATE', videoIds: video ? [video] : [] }); return { id: j.playlistId || '' }; },
     async listEdit({ id, video, on }) { await call('browse/edit_playlist', { playlistId: id, actions: [on ? { action: 'ACTION_ADD_VIDEO', addedVideoId: video } : { action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: video }] }); return {}; },
-    async transcript({ params }) {
-      const j = await call('get_transcript', { params });
-      return { lines: all(j, 'transcriptSegmentRenderer').map(s => ({ time: +s.startMs / 1000, text: text(s.snippet) })) };
-    },
   };
   const sent = j => {
     const status = all(j, 'status').find(s => typeof s === 'string') || '';

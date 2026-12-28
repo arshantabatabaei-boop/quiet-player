@@ -15,6 +15,7 @@ struct RootView: View {
             ZStack(alignment: .topLeading) {
                 WebView(view: engine.home.page.web).accessibilityHidden(true)
                 WebView(view: engine.library.page.web).accessibilityHidden(true)
+                SavingPage(saver: engine.saver)
                 Look.back
                 ZStack {
                     HomeScreen(engine: engine, feed: engine.home, account: { tab = 2 }, signIn: { account = true }).opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0)
@@ -31,12 +32,16 @@ struct RootView: View {
                 .frame(height: 50).padding(.bottom, i.bottom).background(Look.back)
                 .frame(maxHeight: .infinity, alignment: .bottom)
                 PlayerView(engine: engine, size: size, insets: i, bar: bar)
+                SavingBar(saver: engine.saver).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, bar + 8 + (engine.current != nil && engine.mini ? PlayerView.miniHeight : 0))
+                    .opacity(size.width > size.height ? 0 : 1)
             }
             .frame(width: size.width, height: size.height)
             .ignoresSafeArea()
         }
         .ignoresSafeArea(.keyboard)
         .sheet(item: $engine.channelShown) { ChannelScreen(engine: engine, ref: $0) }
+        .sheet(item: $engine.downloading) { DownloadSheet(saver: engine.saver, video: $0, length: engine.current?.id == $0.id ? engine.clock.duration : 0, now: engine.clock.time) }
+        .modifier(SaverMessage(saver: engine.saver))
         .sheet(item: $engine.saving) { SaveSheet(engine: engine, video: $0) }
         .sheet(isPresented: $account, onDismiss: { engine.home.load("/") }) { AccountSheet() }
     }
@@ -78,6 +83,7 @@ struct PlayerView: View {
     @State private var settings = UserDefaults.standard.bool(forKey: "settings") // set only for screenshots
     @State private var comments = false
     @State private var chapters = false
+    @State private var transcript = false
     @State private var queue = false
     @GestureState private var holding = false
     @State private var slideFrom: Double?
@@ -95,7 +101,7 @@ struct PlayerView: View {
         ZStack(alignment: .topLeading) {
             (wide ? Color.black : Look.back).opacity(p < 1 ? Double(1 - p) : 0).allowsHitTesting(p < 0.5)
             if !wide {
-                Details(engine: engine, video: engine.current, related: engine.related, info: engine.watch, blocker: engine.blocker, openChannel: { engine.openChannel() }, openComments: { comments = true }, openChapters: { chapters = true }, play: engine.play) { engine.player.run("window.__more && window.__more()") }
+                Details(engine: engine, video: engine.current, related: engine.related, info: engine.watch, blocker: engine.blocker, openChannel: { engine.openChannel() }, openComments: { comments = true }, openChapters: { chapters = true }, openTranscript: { transcript = true }, play: engine.play) { engine.player.run("window.__more && window.__more()") }
                     .equatable().padding(.bottom, insets.bottom)
                     .frame(width: size.width, height: max(0, size.height - insets.top - full.height))
                     .offset(y: y + full.height * scale).opacity(Double(max(0, 1 - p * 2.5))).allowsHitTesting(p == 0)
@@ -130,6 +136,7 @@ struct PlayerView: View {
         .sheet(isPresented: $settings) { SettingsSheet(engine: engine) }
         .sheet(isPresented: $comments) { CommentsSheet(tube: engine.tube, token: engine.watch.comments) }
         .sheet(isPresented: $chapters) { ChaptersSheet(chapters: engine.watch.chapters, go: { engine.seek($0); chapters = false }, clock: engine.clock) }
+        .sheet(isPresented: $transcript) { TranscriptSheet(engine: engine, id: engine.current?.id ?? "") { engine.seek($0); transcript = false } }
         .sheet(isPresented: $queue) { QueueSheet(engine: engine) }
         .onChange(of: holding) { _, on in if !engine.mini { if on { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }; engine.rush(on) } }
     }
@@ -228,7 +235,7 @@ struct Details: View, Equatable {
     let engine: Engine
     let video: Video?, related: [Video], info: WatchInfo
     @ObservedObject var blocker: Blocker
-    let openChannel: () -> Void, openComments: () -> Void, openChapters: () -> Void
+    let openChannel: () -> Void, openComments: () -> Void, openChapters: () -> Void, openTranscript: () -> Void
     let play: (Video) -> Void, more: () -> Void
     static func == (a: Details, b: Details) -> Bool { a.video == b.video && a.related == b.related && a.info == b.info }
     var body: some View {
@@ -239,8 +246,10 @@ struct Details: View, Equatable {
                 ActionRow(engine: engine, openChannel: openChannel)
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
+                        if let video { Pill(title: "Download") { engine.downloading = video } }
                         if !info.comments.isEmpty { Pill(title: "Comments", act: openComments) }
                         if info.chapters.count > 1 { Pill(title: "Chapters", act: openChapters) }
+                        if !info.transcript.isEmpty { Pill(title: "Transcript", act: openTranscript) }
                         if engine.signedIn == true, let video { Pill(title: "Save to playlist") { engine.saving = video } }
                         if let video, let u = URL(string: "https://youtu.be/\(video.id)") {
                             ShareLink(item: u) { Text("Share").font(.subheadline.weight(.semibold)).padding(.horizontal, 14).frame(height: 36).background(Look.raised, in: Capsule()) }

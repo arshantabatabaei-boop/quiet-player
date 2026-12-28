@@ -149,7 +149,7 @@
 
     // YouTube starts videos muted when no finger pressed play. This app has no mute button, so muted is always wrong.
     const mp = () => document.querySelector('#movie_player');
-    const unmute = () => { const v = video(), m = mp(); if (!v || !v.currentSrc) return; if (m?.isMuted?.()) m.unMute(); if (v.muted) v.muted = false; if ((m?.getVolume?.() ?? 100) < 100) m.setVolume(100); };
+    const unmute = () => { if (window.__grab) return; const v = video(), m = mp(); if (!v || !v.currentSrc) return; if (m?.isMuted?.()) m.unMute(); if (v.muted) v.muted = false; if ((m?.getVolume?.() ?? 100) < 100) m.setVolume(100); };
     for (const e of ['loadedmetadata', 'playing', 'volumechange']) document.addEventListener(e, unmute, true);
 
     // Volume boost and tones. Only wired in when asked for, because the sound can't be unwired from a video afterwards.

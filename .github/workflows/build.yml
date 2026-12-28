@@ -19,6 +19,7 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Player.app Payload/
           test -f Payload/Player.app/page.js
           test -f Payload/Player.app/api.js
+          test -f Payload/Player.app/grab.js
           test -f Payload/Player.app/Assets.car
           test -d Payload/Player.app/PlugIns/Share.appex
           zip -qry Player.ipa Payload
@@ -46,6 +47,8 @@ jobs:
           xcrun simctl launch $ID local.player.app -channel UCHnyfMqiRRG1u-2MsSQLbXA; sleep 30; xcrun simctl io $ID screenshot channel.png
           xcrun simctl terminate $ID local.player.app
           xcrun simctl launch $ID local.player.app -video zjkBMFhNj_g -comments YES; sleep 30; xcrun simctl io $ID screenshot comments.png
+          xcrun simctl terminate $ID local.player.app
+          xcrun simctl launch $ID local.player.app -download YES; sleep 30; xcrun simctl io $ID screenshot download.png
           xcrun simctl terminate $ID local.player.app; sleep 2; xcrun simctl io $ID screenshot icon.png
           xcrun simctl launch $ID local.player.app -search lofi; sleep 15; xcrun simctl io $ID screenshot search.png
           xcrun simctl terminate $ID local.player.app

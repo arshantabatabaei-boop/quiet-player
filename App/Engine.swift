@@ -57,7 +57,7 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private var opening: Task<Void, Never>?
 
     init(role: String) {
-        lean = role != "player" && role != "account"
+        lean = role != "player" && role != "account" && role != "saver"
         let c = WKWebViewConfiguration()
         c.allowsInlineMediaPlayback = true
         c.allowsPictureInPictureMediaPlayback = true
@@ -66,8 +66,8 @@ final class Page: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         c.userContentController.addUserScript(WKUserScript(source: Self.silence, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         #endif
         // api.js goes first: it needs the page's untouched JSON reader.
-        let source = (role == "home" ? ["api", "page"] : ["page"]).map { Bundle.main.url(forResource: $0, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "" }.joined(separator: "\n")
-        c.userContentController.addUserScript(WKUserScript(source: "window.__role='\(role)';\n" + source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let source = (role == "home" ? ["api", "page"] : role == "saver" ? ["grab", "page"] : ["page"]).map { Bundle.main.url(forResource: $0, withExtension: "js").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "" }.joined(separator: "\n")
+        c.userContentController.addUserScript(WKUserScript(source: "window.__role='\(role == "saver" ? "player" : role)';\n" + source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         let frame = CGRect(x: 0, y: 0, width: 390, height: 780)
         web = role == "player" ? EdgeWebView(frame: frame, configuration: c) : WKWebView(frame: frame, configuration: c)
         super.init()
@@ -236,6 +236,8 @@ final class Engine: ObservableObject {
     let home = Feed(role: "home"), library = Feed(role: "library")
     let tube: Tube, results: Listing
     let blocker = Blocker()
+    let saver = Saver()
+    @Published var downloading: Video?
     @Published var queue: [Video] = []
     @Published var saving: Video?
     @Published var channelShown: ChannelRef?
@@ -302,6 +304,7 @@ final class Engine: ObservableObject {
         let args = UserDefaults.standard // only set when launched for screenshots
         if args.bool(forKey: "halfway") { unfinished.sample() }
         if args.bool(forKey: "stats") { stats.sample() }
+        if args.bool(forKey: "download") { downloading = Video(id: "aqz-KE-bpKQ", title: "Test", channel: "") }
         if let c = args.string(forKey: "channel") { channelShown = ChannelRef(id: c, name: "") }
         if let q = args.string(forKey: "search") { find(q) }
         if let v = args.string(forKey: "video") { play(Video(id: v, title: "Loading", channel: "")); mini = args.bool(forKey: "mini") }
